@@ -1,15 +1,26 @@
 # Chapter 09 — 區塊鏈基礎與去中心化帳本 (Blockchain Foundations & Decentralized Ledgers)
 
-## 1. 上帝視角: 去中心化帳本與五域讀寫工作流
+## 1. 上帝視角: 為什麼需要去中心化帳本與五域讀寫工作流
 
-前八章的系統 (Paxos/Raft, ZooKeeper, HBase, HDFS, Spark, Kafka) 皆運行在單一組織或受信任邊界內, 節點可能當機或失聯, 但不會刻意偽造帳目. 當多方互不信任且沒有中央清算機構 (Clearing House) 時, **區塊鏈 (Blockchain)** 結合密碼學, P2P 傳播, 共識機制與確定性虛擬機, 維護一份全球共識且抗篡改的分散式帳本 (Distributed Ledger) (成大講義 P239–P243).
+前八章介紹的所有分散式系統 — Paxos/Raft, ZooKeeper, HBase, HDFS, Spark 與 Kafka — 都運作在單一企業或受信任的機房邊界內: 節點可能當機或斷線 (Crash-Recovery 模型), 但不會惡意偽造紀錄或竄改歷史. 而在傳統金融體系裡, 多家銀行之間彼此不完全信任, 必須依賴一家 **中央清算機構 (Clearing House)** 充當單一權威記帳 (成大講義 P239–P241). 如果我們想在彼此互不信任的全球開放網路中消除單一仲介, 同時讓任何人都能驗證帳本沒有被動手腳, **區塊鏈 (Blockchain)** 便將密碼學, P2P 傳播, 共識機制, 不可變帳本與確定性虛擬機組合成一套去中心化基礎設施.
 
-### 1.1 Read 與 Write 的非對稱路徑
+### 1.1 從使用者視角看讀寫非對稱工作流
 
-講義 P242–P243 以使用者的讀寫工作流將區塊鏈拆解為五個領域:
+與其零散背誦區塊鏈名詞, 講義 P240–P243 採用"上帝視角 (God's Eye View)", 順著一筆操作從使用者筆電走到全球帳本的完整生命週期, 將整個系統拆解為五個領域:
 
-- **讀取路徑 (Read Path)**: 免費且即時. 應用程式直接向 RPC Node / Full Node 查詢本地已同步的鏈上狀態, **不需要數位簽章, 不消耗 Gas, 也不觸發全域共識**.
-- **寫入路徑 (Write Path)**: 必須完整穿越五個領域 — **1. User Domain** (離線私鑰簽章) -> **2. Network Domain** (P2P Gossip 傳播進 Mempool) -> **3. Miner Domain** (PoW/PoS 共識競爭出塊) -> **4. Storage Domain** (串接區塊與 Merkle Tree 持久化) -> **5. Execution Domain** (所有節點於 VM 確定性執行智能合約更新 World State).
+- **讀取路徑 (Read Path — 免費且直接)**: 應用程式直接向 RPC Node / Full Node 查詢本地已同步的鏈上狀態 (例如查詢帳戶餘額). 讀取 **不需要私鑰簽章, 不消耗 Gas, 也不需觸發全域共識**.
+- **寫入路徑 (Write Path — 必須完整穿越五域)**: 凡是要修改全球共享狀態的操作 (例如轉帳或呼叫合約), 必須依序經過 **1. User Domain** (離線私鑰簽章) -> **2. Network Domain** (P2P Gossip 傳播進 Mempool) -> **3. Miner Domain** (PoW/PoS 共識競爭出塊) -> **4. Storage Domain** (串接區塊與 Merkle Tree 持久化) -> **5. Execution Domain** (所有節點在沙盒 VM 確定性執行合約更新 World State).
+
+```mermaid
+flowchart LR
+    U["1. User Domain (Wallet App / ECC Signer)"] -->|"Write Tx (已簽章)"| N["2. Network Domain (P2P Gossip / RPC / Mempool)"]
+    U -.->|"Read State (免費直查，免簽章)"| N
+    N -->|"候選交易"| M["3. Miner Domain (Consensus: PoW / PoS)"]
+    M -->|"打包新區塊"| S["4. Storage Domain (Append-only Blocks / Merkle Tree)"]
+    S -->|"餵入已確認交易"| E["5. Execution Domain (Sandboxed VM 更新 World State)"]
+```
+
+圖 9.1 - 區塊鏈五域系統地圖: 讀取直接查本地狀態免費即時, 寫入必須經歷離線簽章, P2P 廣播, 全域共識, 帳本持久化與全節點確定性執行 (成大講義 P242).
 
 | 工作流領域 | 對應軟體堆疊層 | 核心技術與元件 (成大講義 P243) |
 | --- | --- | --- |
@@ -19,239 +30,289 @@
 | 4. Storage Domain | Data Layer (Ledger) | Append-only 區塊鏈, Merkle / Merkle Patricia Trees, UTXO vs Account 模型 |
 | 5. Execution Domain | Control Layer | Smart Contracts, 沙盒虛擬機 (EVM, NeoVM), 鏈上狀態模型 |
 
-## 2. 使用者與網路域: ECC 簽章, 節點分類與 Mempool
+## 2. Phase 1 與 Phase 2: 密碼學身分, 節點分類與 Mempool 激勵
 
-### 2.1 橢圓曲線密碼學 (ECC) 與 ECDSA 簽章
+### 2.1 User Domain: ECC 簽章與 Read/Write 開發實務
 
-使用者參與公鏈前無須向中央註冊, 直接在離線裝置產生一組隨機數作為 **私鑰 (Private Key)**, 透過 **橢圓曲線密碼學 (Elliptic Curve Cryptography, ECC)** 導出對應的 **公鑰 (Public Key)** 與錢包位址 (P244–P245). 相比傳統 RSA 需要 $3072$-bit 金鑰才能達到的安全強度, ECC 僅需 $256$-bit 金鑰, 大幅縮減每筆交易的鏈上儲存空間.
+在沒有帳號密碼管理員的公鏈上, 使用者如何證明 "這筆 1 ETH 轉帳真的是帳戶本人授權, 而不是駭客偽造的"? 答案是在離線裝置上利用 **橢圓曲線密碼學 (Elliptic Curve Cryptography, ECC)** 建立身分 (P244–P245): 隨機產生一個龐大數字作為 **私鑰 (Private Key)**, 透過橢圓曲線單向數學運算導出 **公鑰 (Public Key)** 與公開的錢包位址. 相較傳統 RSA 需要 $3072$-bit 金鑰才能提供的安全等級, ECC 僅需 $256$-bit 金鑰就能達到同等防護, 大幅縮減每筆交易在全網複製的資料體積.
 
-寫入交易的簽驗流程如下 (P245):
-1. **本地簽章**: 錢包對交易內容計算雜湊摘要 (Message Digest), 使用 **A 的私鑰 (永不離開本地裝置)** 進行 ECDSA 簽章, 將"原訊息 + 數位簽章"廣播出去.
-2. **節點驗證**: 收到交易的礦工與全節點重算訊息雜湊, 並以 A 的公鑰驗證簽章是否對應同一摘要; 吻合才視為合法授權交易.
+寫入交易的完整數位簽章與驗證流程如下 (P245):
+1. **本地端簽章 (User Domain)**: 錢包對交易內容計算雜湊摘要 (Message Digest), 使用 **使用者 A 的私鑰 (永不離開本地裝置)** 以 ECDSA 簽出數位簽章, 將"交易原文 + 數位簽章"廣播進網路.
+2. **驗證端驗簽 (Miner / Full Node)**: 收到廣播的節點一方面自行對收到的交易原文重算雜湊摘要, 另一方面用公開的 **A 的公鑰** 驗證簽章是否對應同一份摘要; 只要交易金額或收款地址中途被篡改一個字元, 雜湊摘要立刻不符, 交易隨即遭到拒收.
 
-開發實務上 (講義 P246–P247 以 `ethers.js` 為例), `provider.getBalance(addr)` 屬直接向 RPC 查詢的免費 Read, 而 `wallet.sendTransaction(...)` 觸發本地簽章, 廣播與 `tx.wait()` 等待打包上鏈. 進階應用還包含載入 **ABI (Application Binary Interface)** 呼叫合約函式, 以 WebSocket 訂閱鏈上事件, 以及不花費 Gas 的鏈下訊息簽章身分登入.
+```mermaid
+sequenceDiagram
+    participant U as User A (本地裝置，私鑰絕不外流)
+    participant Net as P2P Network (Gossip)
+    participant M as Miner / Full Node (驗簽)
+    Note over U: 1. Digest = Hash(Tx Message)
+    Note over U: 2. Signature = ECDSA_Sign(Digest, PrivateKey_A)
+    U->>Net: 廣播 (Tx Message, Signature)
+    Net->>M: Gossip 傳播抵達
+    Note over M: 3. 重算 ComputedDigest = Hash(Received Message)
+    Note over M: 4. 以 PublicKey_A 驗證 Signature 是否吻合 ComputedDigest
+    Note over M: 吻合 → 放進 Mempool；不符 → 立即丟棄
+```
 
-### 2.2 三種節點分類與 Mempool 激勵
+圖 9.2 - ECDSA 交易簽驗流程: 私鑰始終留在使用者本機, 全網節點憑公鑰與雜湊摘要即可獨立驗證授權與防篡改 (成大講義 P245).
 
-區塊鏈網路依參與者執行的工作流階段分為三類節點 (P248):
+講義 P246–P247 以 `ethers.js` 具體展示開發者眼中的讀寫差異: `provider.getBalance(wallet.address)` 直接向 RPC 節點發送公開查詢, 免費且即時回傳; 反之 `wallet.sendTransaction({ to, value })` 在底層自動完成建立交易, 雜湊, 私鑰 ECDSA 簽章與廣播進 Mempool, 接著透過 `await tx.wait()` 暫停等待礦工把交易打包進區塊. 實務 DApp 還會使用 **ABI (Application Binary Interface)** 呼叫智能合約自訂函式 (如 `contract.mintNFT(...)`), 用 **WebSocket** 訂閱鏈上事件推播取代輪詢, 以及利用 **鏈下訊息簽章 (Off-chain Message Signing)** 證明身分登入網站 (不廣播上鏈, 故完全不耗 Gas).
 
-1. **輕節點 (Light Node, 如手機/瀏覽器錢包)**: 負責 Phase 1 簽章與 Phase 2 聯網, Phase 4 僅保存輕量區塊標頭 (含 Merkle Roots), 靠向全節點請求 Merkle Proof 驗證交易.
-2. **全節點 (Full Node, 如 RPC Gateway)**: 下載並保存完整帳本 (Phase 4), 且在本地 VM 獨立重演所有交易與合約 (Phase 5) 以自行驗證共識規則, 不盲信礦工.
-3. **礦工/驗證者節點 (Miner / Validator Node)**: 執行全節點的一切工作, **外加**參與 Phase 3 共識競爭 (如耗費算力解 PoW 謎題) 以爭取出塊權.
+### 2.2 Network Domain: 三類節點分工, Gossip, Mempool 與 Gas 誘因
 
-簽章通過驗證的未確認交易透過 [Chapter 04](04-peer-to-peer-gossip.md) 的 P2P Gossip 呈指數擴散, 暫存於各節點 RAM 中的 **記憶體池 (Mempool)** (P249–P250). 由於網路延遲, 不同礦工收到同一筆交易的順序可能不同; 使用者附加 **Gas Fee** 作為經濟誘因, 礦工優先挑選 Gas 費較高的交易打包, 勝出出塊者可獲得"區塊內全部交易的 Gas 費 + 系統新鑄區塊獎勵".
+參與區塊鏈網路的機器硬體能力不同, 講義 P248 依其執行的階段將節點分為三類:
 
-## 3. 共識與儲存域: PoW 分叉與最長鏈原則
+| 節點類型 | 執行的工作流階段 | 儲存內容與角色定位 |
+| --- | --- | --- |
+| **輕節點 (Light Node)** (如手機/瀏覽器錢包) | Phase 1 (簽章), Phase 2 (網路), Phase 4 (僅標頭) | 只下載極輕量的 Block Headers (含 Merkle Roots), 仰賴全節點提供 Merkle Proof 驗證交易 |
+| **全節點 (Full Node)** (如 RPC Gateways) | Phase 2 (網路), Phase 4 (完整帳本), Phase 5 (VM 執行) | 下載完整帳本並於本地 VM 獨立重演每筆合約與交易以自行驗證所有共識規則 |
+| **礦工/驗證者 (Miner / Validator Node)** | Phase 2, **Phase 3 (共識)**, Phase 4, Phase 5 | 具備全節點的全部功能, 外加投入算力 (PoW) 或質押資金 (PoS) 競爭出塊權 |
 
-不同於 ZooKeeper 或 Kafka 由固定單一 Leader 排序寫入, 開放公鏈面臨 **多重寫入者問題 (Multiple Writers Problem)** — 任何匿名礦工都能嘗試出塊, 等同於每產出一個區塊就重新進行一次去中心化選主 (P251–P252).
+已簽章的交易透過 [Chapter 04](04-peer-to-peer-gossip.md) 的 P2P Gossip 呈指數擴散至各節點, 通過簽章驗證後進入各節點 RAM 裡的等待室 — **記憶體池 (Mempool)** (P249–P250). 因為網路延遲各異, 同一筆交易抵達不同礦工 Mempool 的先後順序可能完全不同! 那礦工為什麼願意花費電費幫陌生人把交易寫進帳本? 靠的是經濟激勵: 使用者替交易附上 **Gas Fee**, 礦工優先挑選 Gas 費較高的交易打包進候選區塊; 一旦成功解出共識謎題出塊, 該礦工即可領取區塊內所有交易的 **Gas Fees 加上系統新鑄造的區塊獎勵 (Block Reward)**.
 
-### 3.1 Proof-of-Work (PoW) 與 Nonce 非對稱難度
+## 3. Phase 3 與 Phase 4: PoW 共識, 儲存剖析與分叉最長鏈原則
 
-在 **工作量證明 (Proof-of-Work, PoW)** 中, 礦工將候選區塊的標頭資料 (含交易清單的 Merkle Root, 前一區塊雜湊 `HashPrev`, 時間戳等) 與可變整數 **Nonce (Number used ONCE)** 串接後反覆計算密碼學雜湊 (如 SHA-256), 直到輸出滿足當前難度目標 (例如前導出現指定數量的 `0`) (P252):
+### 3.1 多重寫入者問題, PoW Nonce 與 PoS 產業演進
+
+在 ZooKeeper ([Chapter 03](03-zookeeper.md)) 或 Kafka ([Chapter 08](08-kafka-stream-processing.md)) 中, 同一時間只有一台固定 Leader 負責排序寫入. 但在開放無須許可的公鏈裡, 任何匿名礦工都可以嘗試打包 Mempool 裡的交易寫入全域帳本, 這就是 **多重寫入者問題 (Multiple Writers Problem)** — 系統等同於每產生一個新區塊都要進行一次去中心化選主 (P251–P252).
+
+**工作量證明 (Proof-of-Work, PoW, Nakamoto 2008)** 用一道密碼學謎題決定下一個出塊權歸誰: 區塊標頭內的前一區塊雜湊 (`HashPrev`) 與本次交易清單的 Merkle Root 都已固定, 礦工只能不斷更換一個稱為 **Nonce (Number used ONCE)** 的整數並重算 SHA-256, 直到輸出雜湊值小於難度目標 (亦即開頭出現指定數量的前導零):
 
 $$
 \mathrm{Hash}(\text{BlockHeader} \parallel \text{Nonce}) < \text{Target}
 $$
 
-講義 P252 簡化原例將目標設為前導 `"00"`: Nonce $= 1$ 得 `8b1a9953c461...` (失敗), Nonce $= 2$ 得 `f42c13d9a102...` (失敗), 直到嘗試 Nonce $= 42$ 才命中 `00a1b839c314...` (成功出塊). PoW 的核心威力在於 **非對稱難度 (Asymmetric Difficulty)**: 找到合格 Nonce 需耗費海量暴力雜湊運算, 但全網任何節點只需**一次雜湊計算**即可瞬間驗證 `Hash(Data + 42)` 是否符合規則.
+對照講義 P252 的簡化目標 (要求雜湊輸出以 `"00"` 開頭):
+- 嘗試 `Nonce = 1` ->`8b1a9953c461...` (失敗, 遞增 Nonce).
+- 嘗試 `Nonce = 2` ->`f42c13d9a102...` (失敗, 遞增 Nonce).
+- 持續暴力嘗試直到 `Nonce = 42` ->`00a1b839c314...` (**成功出塊!**).
 
-隨著產業演進 (P253), Bitcoin 仍堅守 PoW 的熱力學安全與極致去中心化, 而 Ethereum (於 2022 年完成 The Merge) 及 Solana, Cardano 等現代公鏈轉向 **權益證明 (Proof-of-Stake, PoS)** — 將能耗降低約 $99.95\%$, 導入對作惡驗證者直接銷毀質押資產的 **罰沒機制 (Slashing)**, 並提供更可預測的出塊時間與更快的最終確定性 (Finality).
+PoW 的精髓在於 **非對稱難度 (Asymmetric Difficulty)**: 找到一個合格 Nonce 需要投入海量算力做上兆次雜湊猜測 (讓攻擊者難以憑空大量偽造區塊), 但全球任何一個節點收到區塊後, 只需做 **一次雜湊運算**`Hash(Data + 42)` 即可瞬間確認答案是否以 `"00"` 開頭!
 
-### 3.2 鏈式防篡改, 儲存剖析與 Merkle Tree
+然而 PoW 消耗國家級電力, 促使公鏈生態出現重大演進 (P253): Bitcoin 仍堅守 PoW 換取經過實戰考驗的熱力學安全性與純粹去中心化; 而 **Ethereum 於 2022 年從 PoW 切換至權益證明 (Proof-of-Stake, PoS)**, Solana, Cardano 等現代鏈也原生採用 PoS. 轉向 PoS 帶來三項關鍵效益: (1) 能源消耗劇降約 $99.95\%$; (2) **經濟罰沒 (Slashing)** — 在 PoW 下協議無法遠端燒毀惡意礦工的礦機, 但在 PoS 下驗證者必須鎖定質押資產, 一旦雙簽作惡協議直接沒收銷毀其質押資金; (3) 更穩定的出塊間隔與更快的最終確定性 (Finality).
 
-每個區塊由 **Block Header** (`Hash(Prev Header)`, `Timestamp`, `Nonce`, `Merkle Root Hash`) 與 **Block Body** (交易清單) 組成 (P254–P256):
+### 3.2 雜湊串鏈, 全節點儲存分層與 Merkle Tree 輕節點驗證
 
-- **雜湊串鏈防篡改**: 若企圖修改過去任一筆交易, 該區塊的 Merkle Root 隨之改變, 進而改變整個 Block Hash, 立刻斷裂後續所有區塊的 `Hash(Prev Header)` 指標!
-- **節點儲存分層** (P255): 全節點依存取模式混用不同技術 — 歷史原始區塊存於順序追加的 **Flat Files (`.blk`)**; 當前帳戶餘額與合約變數 (**World State**) 以及 **Chain Index** 則存於 **LevelDB / RocksDB** (直接應用 [Chapter 06](06-leveldb-hbase.md) 的 LSM-Tree 引擎以應付高頻隨機狀態更新!); Mempool 放於易失性 RAM.
-- **Merkle Tree** (P256): 將所有交易兩兩雜湊層層匯聚成單一 **Merkle Root** (`H0=Hash(Tx0)`, `H1=Hash(Tx1)`, `H4=Hash(H0,H1)`, `Root=Hash(H4,H5)`). 輕節點只需保存區塊標頭中的 Root Hash, 查詢某筆交易 (如 `Tx0`) 是否被收錄時, 向全節點索取 $O(\log N)$ 個兄弟雜湊 (本例僅需 `H1` 與 `H5`), 即可自行重算 Root 比對驗證, 無須下載整個區塊鏈.
+一旦礦工勝出, 便構造出由 **Block Header** (`Hash(Prev Header)`, `Timestamp`, `Nonce`, `Merkle Root Hash`) 與 **Block Body** (交易清單) 組成的區塊串接至鏈尾 (P254–P256). 這種雜湊指針鏈形成骨牌效應: 修改歷史上任何一筆舊交易都會改變該區塊的 Merkle Root, 進而改變該區塊的 Block Hash, 立刻扯斷後續所有區塊的 `Hash(Prev Header)`.
 
-### 3.3 PoW 分叉, CAP 取捨與最長鏈原則 (核心機制)
+全節點在實體機器上並非把所有東西全塞進單一 SQL 資料庫, 而是依存取模式拆成四層儲存技術 (P255):
+- **Block Data (歷史帳本)**: 採 **Flat Files (`.blk` 檔案)** 存放於硬碟, 針對節點同步時的順序追加寫入與大塊順序讀取最佳化.
+- **World State (當前餘額與合約狀態)** 與 **Chain Index (區塊雜湊對應磁碟位移)**: 採 **LevelDB / RocksDB** — 正是 [Chapter 06](06-leveldb-hbase.md) 剖析的 LSM-Tree 鍵值引擎, 滿足執行交易時極高速的隨機查找與 Merkle Trie 狀態更新!
+- **Mempool (未確認交易)**: 存放於易失性 **RAM**, 方便高頻依 Gas 費排序與即時增刪.
 
-由於全球 P2P 網路存在傳播延遲甚至暫時分區 (Partition), 兩位誠實礦工幾乎同時在不同的網路區域解出各自合法的新區塊是完全正常的事. 區塊鏈在此如何處理寫入衝突? (P257–P258).
+**Merkle Tree** 則解決了區塊體過大, 手機錢包根本載不動的難題 (P256). 區塊內所有交易兩兩成對雜湊層層往上匯聚成單一 **Merkle Root** 放入 80-byte 的 Block Header 中:
+
+```text
+                Root = Hash(H4, H5)
+               /                   \
+      H4 = Hash(H0, H1)       H5 = Hash(H2, H3)
+       /            \           /            \
+  H0=Hash(Tx0)  H1=Hash(Tx1)  H2=Hash(Tx2)  H3=Hash(Tx3)
+```
+
+假設一位手機 **Light Node** 只保存了各區塊的 Block Header (內含 `Root`), 現在想驗證"我的收款交易 `Tx0` 真的被打包進這個區塊了嗎?"它完全不需要下載整個區塊的數千筆交易! 它只需向全節點索取 $O(\log N)$ 個兄弟雜湊 — 在這個 4 筆交易的例子中就是 **`[H1, H5]` (Merkle Proof)** — 在手機上自己依序算出 `H0 = Hash(Tx0)` ->`H4 = Hash(H0, H1)` ->`Root' = Hash(H4, H5)`, 只要 `Root'` 等於標頭裡可信的 `Root`, 就從密碼學上證明 `Tx0` 確實存在於該區塊且未遭竄改!
+
+### 3.3 PoW 分叉, CAP 取捨與最長鏈原則
+
+在延遲動輒數百毫秒, 隨時可能出現海底電纜中斷的全球 P2P 網路中, 兩位誠實礦工幾乎同時各自解出合法新區塊是家常便飯. PoW 區塊鏈如何處理寫入衝突? 講義 P257 直接用 [Chapter 05](05-consistency-replication-transactions.md) 的 CAP 定理給出核心原則:
+
+> During a network Partition (P), Blockchain chooses Availability (A). Both sides continue to write blocks independently, causing a temporary Fork. When the network heals, consistency (C) is restored: nodes eventually adopt the Longest Chain (most cumulative PoW). The shorter chain is orphaned, and its transactions are rolled back to the Mempool.
 
 ```mermaid
 flowchart LR
     B51["Block 51"] --> B52["Block 52"]
-    B52 --> B53["Block 53"]
-    B53 --> A54["Block 54 (A)"]
-    A54 --> A55["Block 55 (A) - Orphaned 落敗鏈"]
-    B53 --> B54["Block 54 (B)"]
-    B54 --> B55["Block 55 (B)"]
-    B55 --> B56["Block 56 (B) - Winning 最長鏈"]
+    B52 --> B53["Block 53 (分叉點)"]
+    B53 --> A54["Block 54 (A): tx_alice, tx_shared"]
+    A54 --> A55["Block 55 (A): tx_bob - Orphaned 落敗鏈"]
+    B53 --> B54["Block 54 (B): tx_shared"]
+    B54 --> B55["Block 55 (B): tx_carol"]
+    B55 --> B56["Block 56 (B): tx_dave - Winning 最長鏈"]
 ```
 
-圖 9.1 - 網路延遲或分區導致 Block 53 後出現暫時分叉; 網路癒合後全網依最長鏈原則 (最大累積工作量) 切換至 B 分支, A 分支成為孤鏈且其未收錄交易退回 Mempool (成大講義 P257).
+圖 9.3 - 網路分區或延遲引發 Block 53 後的暫時分叉; 網路癒合後全網依最長鏈原則 (最大累積工作量) 切換至 B 分支, A 分支成孤鏈且其未收錄交易退回 Mempool (成大講義 P257).
 
-對照講義 P257 原例與 [Chapter 05](05-consistency-replication-transactions.md) 的 CAP 定理:
+用具體的跨區分區案例走完整個分叉與癒合過程:
+1. **分區期間形成暫時分叉 (Temporary Fork)**: 全球網路在 Block 53 之後發生短暫分區. 不同於 Paxos/ZooKeeper 為了強一致 (CP) 讓少數側停止寫入, PoW 選擇 **可用性 (AP)**: 亞洲側礦工繼續挖出 `Block 54(A)` (打包了 `tx_alice` 與 `tx_shared`) 與 `Block 55(A)` (打包了 `tx_bob`); 歐美側算力較高, 同時獨立挖出 `Block 54(B)` (打包了 `tx_shared`), `Block 55(B)` 與 `Block 56(B)`.
+2. **網路癒合與最長鏈原則 (Longest Chain Rule)**: 網路恢復互通後, 亞洲側節點收到歐美側廣播的 `54(B) -> 55(B) -> 56(B)`. 由於 B 分支累積了 **更大的總工作量 (Most Cumulative PoW, 在相同難度下即鏈長更長)**, 所有誠實節點立刻自動執行鏈重組 (Chain Reorganization), 改以 B 分支作為唯一合法主鏈, 達成 **最終一致性 (Eventual Consistency)**.
+3. **孤鏈丟棄與交易安全退回 Mempool**: 較短的 A 分支 (`54(A), 55(A)`) 成為 **孤鏈 (Orphaned / Stale Chain)** 被棄置. 裡面的交易會蒸發嗎? 不會! `tx_shared` 已經存在於勝出的 `54(B)` 中; 而只在 A 分支出現的合法交易 `tx_alice` 與 `tx_bob` 會被節點 **退回 Mempool**, 等待後續 Block 57+ 重新打包上鏈. 真正蒙受損失的是挖出孤塊的 A 分支礦工 (其出塊獎勵作廢).
+4. **機率性最終性 (Probabilistic Finality) 與惡意篡改的界線**: 剛才的重組證明了一件事 — 在 PoW 鏈上, 交易剛進最新區塊並不代表絕對不可逆! 實務上商家必須等待數個後續確認區塊 (Confirmations, 例如 Bitcoin 常見等 6 個區塊) 讓落後分支翻盤的機率趨近於零. 同時要清楚區分 **誠實分叉** 與 **惡意篡改 (P258)**: 如果單一惡意節點 C 偷偷修改已確認的 Block 99 內容, 它的 Merkle Root 與 Block Hash 立刻違反密碼學雜湊規則 (或缺少足夠 PoW), 誠實節點 A 與 B 直接拒絕並隔離之; 然而需牢記 PoW 的安全前提 — 如果攻擊者掌控了全網超過 $50\%$ 的算力 (**51% Attack**), 它就能秘密打造出一條 **密碼學完全合法且累積工作量更大** 的替代分支, 發布後利用最長鏈原則覆寫近期歷史達成雙花!
 
-1. **分區期間優先選擇可用性 (AP / Eventual Consistency)**: 當網路發生分區 (P) 時, PoW 區塊鏈不像 Paxos/ZooKeeper 停擺少數側, 而是允許兩側礦工獨立繼續出塊 (A), 在 Block 53 之後同時長出 `54(A) -> 55(A)` 與 `54(B) -> 55(B) -> 56(B)` 兩條合法但互相衝突的 **暫時分叉 (Temporary Fork)**.
-2. **最長鏈原則 (Longest Chain Rule / Most Cumulative PoW)**: 當分區癒合或節點收到另一分支時, 所有誠實節點遵守統一共識規則 — 採納**累積工作量最大 (Most Cumulative PoW, 在相同難度下即高度最長)** 的有效鏈! 本例中 B 分支高度達 56 勝出, 網路最終收斂至單一共同歷史 (Eventual Consistency).
-3. **孤鏈丟棄與交易回退**: 較短的 A 分支 (`54(A), 55(A)`) 成為 **孤鏈 (Orphaned / Stale Chain)** 被棄置; A 分支中已打包但未出現在 B 分支的合法交易不會憑空消失, 而是退回 **Mempool** 等待後續新區塊重新收錄 (但原 A 分支礦工的出塊獎勵會失效!).
-4. **機率性最終性 (Probabilistic Finality) 與安全邊界**: 因為較短分支可能被後來居上的重鏈翻盤 (Chain Reorganization), PoW 交易被打包進最新區塊後並非立刻絕對不可逆, 實務須等待數個後續確認區塊 (例如 Bitcoin 常見等待 6 個確認). 此外, 講義 P258 區分了**正常分叉**與**惡意篡改**: 若惡意節點修改舊區塊資料 (如篡改 Block 99), 其 Merkle Root 與 Block Hash 立刻違反密碼學驗證或缺乏合格 PoW, 誠實節點直接拒絕並隔離之; 然而需注意算力假設的界線 — 若單一攻擊者掌握全網超過 $50\%$ 的算力 (51% Attack), 它就能秘密打造一條**密碼學完全合法且累積工作量更大**的替代分叉來覆寫近期歷史達成雙花.
+### 3.4 區塊高度 Watermark 與 Headers-First 同步最佳化
 
-### 3.4 區塊高度 Watermark 與 Headers-First 同步
+新加入或剛重啟的節點要怎麼快速追上最新進度? 講義 P259–P260 介紹兩個高度工程化的同步設計:
 
-節點間如何快速對齊彼此擁有的區塊進度? (P259–P260).
+- **區塊高度 (Block Height) 如同比擬 Kafka High Watermark**: 如同 [Chapter 08](08-kafka-stream-processing.md) 的副本靠 Offset 水位線同步分區, 區塊鏈節點在 Gossip 中宣告自己的 **Block Height**. 當停在 Height 100 的 Node X 聽到 Node Y 與 Node Z 都宣告 "I am at Height 105!", Node X 就能推斷對方都擁有完整的 `0..105` 歷史, 進而平行向 Node Y 請求 `Block 101–103`, 向 Node Z 請求 `Block 104–105`.
+- **標頭優先同步 (Headers-First Synchronization)**: 現代公鏈不會逐塊串行下載動輒數 MB 的完整區塊. Step 1 先循序下載僅 $80\text{ bytes}$ 的輕量 **Block Headers**, 瞬間驗證整條 PoW 鏈的合法性並鎖定最長鏈藍圖; Step 2 再依據手上的標頭藍圖, 同時向多個 Peer 非同步亂序平行下載 $1$ 至 $4\text{ MB}$ 的交易主體 (Tx Bodies), 並用標頭裡的 Merkle Root 逐一驗收, 徹底消除串行網路瓶頸!
 
-- **區塊高度 (Block Height) 如同比擬 Kafka High Watermark**: 節點透過 Gossip 宣告自身高度 (例如 Node Y 與 Node Z 宣告 Height 105, 而 Node X 停在 Height 100), Node X 即可推斷對方擁有完整 `0..105` 歷史, 並分散向 Node Y 請求 `101..103`, 向 Node Z 請求 `104..105`.
-- **標頭優先同步 (Headers-First Sync)**: 現代公鏈不會逐塊串行下載龐大的完整區塊. Step 1 先循序下載僅 $80\text{ bytes}$ 的輕量 **Block Headers**, 瞬間驗證 PoW 鏈條並確認最長鏈藍圖; Step 2 再依據已驗證的標頭清單, 同時向多個 Peer 非同步平行下載 $1$ 至 $4\text{ MB}$ 的交易主體 (Tx Bodies), 徹底消除單點下載瓶頸.
+## 4. Phase 5: 智能合約的託管機制, 被動觸發與確定性執行
 
-## 4. 執行域: 智能合約的被動觸發與確定性執行
+前面的四個領域已經能可靠記錄"Alice 轉 5 ETH 給 Bob". 但區塊鏈真正的革命在於 Phase 5: 把一段公開透明, 無人能私自篡改的程式碼直接部署到帳本上, 也就是 **智能合約 (Smart Contract)**, 實現 "Code is Law" 的無信任自動執行 (P261–P266).
 
-區塊鏈不只記錄單純的轉帳收據, 還能在帳本上部署可自動執行的程式 — **智能合約 (Smart Contract)**, 落實"Code is Law"的無信任數位託管 (Digital Escrow) (P261–P266).
+### 4.1 群眾募資數位託管與合約生命週期
 
-### 4.1 眾籌託管原例與合約生命週期
-
-講義 P261–P264 以群眾募資 (`KickstarterContract`, 目標 `FundingGoal = 10000`) 說明智能合約如何取代抽成 $5\%$ 的中心平台:
-- 贊助者 (Backer A 轉 `5 ETH`, Backer B 轉 `5 ETH`) 不是口頭承諾, 而是發送交易將資金**實際鎖定在合約位址 (`0xABC...`)** 中; 合約在其專屬的鏈上狀態儲存寫下 `balances[BackerA] = 5`, `balances[BackerB] = 5`, `TotalPool = 10 ETH`.
-- 在期限條件被嚴格驗證前, 無論創作者或贊助者都無法私自挪用鎖定資金.
-
-合約的完整生命週期包含四個階段 (P262):
-1. **Deploy (一次性部署)**: 開發者發送包含合約位元組碼的交易上鏈.
-2. **Stored on Ledger**: 合約獲配永久鏈上位址 (`0xABC...`) 與獨立狀態空間.
-3. **Trigger (隨時觸發)**: 往後任何使用者都可向該位址發送交易呼叫其公開函式 (如 `FinalizeCampaign`).
-4. **Execute (全網獨立執行)**: 合約**不是**跑在某台雲端伺服器上, 而是由全球**每一台 Full Node 與 Miner Node** 各自在本地沙盒虛擬機 (如 EVM, NeoVM) 中重新執行一次!
+傳統群眾募資平台 (如 Kickstarter) 抽成 $5\%$, 贊助者必須信任平台誠實保管資金, 專案失敗時會乖乖退費 (P261–P264). 智能合約將規則直接寫死成程式碼 (講義 P263 的 `KickstarterContract`, `FundingGoal = 10000`):
+- **資金鎖定於數位金庫 (Digital Escrow)**: 贊助者 Backer A 送 5 ETH, Backer B 送 5 ETH 時, 並非口頭承諾, 而是透過交易把資金 **實際鎖定在合約位址 (`0xABC...`)** 中; 合約同時在其專屬的鏈上狀態儲存 (State) 寫下 `balances[BackerA] = 5`, `balances[BackerB] = 5`, `TotalPool = 10 ETH`. 在規則條件滿足前, 無論創作者或贊助者都無法動用一毛錢.
+- **四階段生命週期 (P262)**: (1) **Deploy (一次性部署)** — 開發者送出一筆包含合約程式碼的交易上鏈; (2) **Stored on Ledger** — 合約獲配永久鏈上位址 `0xABC...`; (3) **Trigger (隨時觸發)** — 往後任何使用者送交易到 `0xABC...` 呼叫其函式 (像往自動販賣機投幣); (4) **Execute (全網重複執行)** — 合約 **絕不是** 跑在某台單一雲端伺服器上, 而是由全球 **每一台 Full Node 與 Miner Node** 各自在本地的沙盒虛擬機 (Sandboxed VM, 如 EVM 或 NeoVM) 中重新執行一次!
 
 ### 4.2 被動觸發特性 (Reactive Nature — No Cron Jobs!)
 
-這是最常被誤解的核心考點 (P265): "如果眾籌截止日是星期五, 區塊鏈會在星期五午夜自動醒來執行撥款或退款嗎?" **答案是否定的!**
+初學智能合約最容易掉進一個直覺陷阱 (P265): "既然合約裡寫了 `IF balance >= 10000 by Friday, transfer to Creator; ELSE auto-refund to Backers`, 那到了星期五午夜, 區塊鏈會自動醒來撥款或退費嗎?"
 
-區塊鏈系統本質上是 **完全被動 (Passive / Reactive)** 的狀態機, 協議層 **沒有內建定時器或背景排程 (No Cron Jobs)** — 智能合約永遠無法 "自己喚醒自己" 執行程式. 即使星期五截止日已經過去, 合約依然紋風不動.
+講義 P265 給出斬釘截鐵的答案:
+
+> Blockchains are entirely passive (reactive). They lack built-in timers or cron jobs. A contract cannot execute itself.
+
+區塊鏈本身是一台 **完全被動 (Passive / Reactive)** 的狀態機, 協議層 **沒有任何內建計時器或背景排程 (No Cron Jobs)**. 即使星期五截止時間已經過去, 如果沒有外部交易進來呼叫它, 合約會永遠保持靜止! 為什麼公鏈不設計內建排程器? 主要有兩個系統原因: (1) **防止無限迴圈與資源濫用 (DoS)** — 每一筆鏈上運算都必須由發起者付費購買 **Gas**, 沒有外部交易發起者就沒有人替執行這段程式碼的全球數萬台全節點買單; (2) **共識排序需求** — 所有狀態轉換都必須明確綁定在某一筆進了區塊的交易上, 全球節點才能對"何時執行"達成完全一致.
+
+因此, 鏈上任何"時間條件邏輯"實際上靠兩步驟運作 (以講義 P265 眾籌截止為例):
+
+1. **外部戳動 (The Poke)**: 星期五截止時間一過, 合約原地不動. 星期六早上, 必須由 **任何外部參與者 (External Actor)** — 例如想領款的創作者, 想拿回錢的贊助者, 或是鏈下監控並收費代跑的自動化 Keeper Bot — 主動發起一筆附帶 Gas 費的外部交易呼叫 `FinalizeCampaign()`.
+2. **區塊時間驗證 (Validation)**: 合約被這筆交易喚醒後, VM 讀取打包該筆交易的當下 **區塊時間戳 (Block Timestamp, 星期六)**, 驗證 `CurrentTime > Deadline` (星期六 > 星期五) 確實成立後, 才執行撥款給創作者或呼叫 `EnableRefunds()` 解鎖退費! (若有人在星期四就搶先發交易戳它, `CurrentTime <= Deadline`, 條件不成立便拒絕撥款.)
 
 ```mermaid
 sequenceDiagram
     participant Ext as 外部參與者 (創作者 / 贊助者 / 自動化 Bot)
     participant SC as Smart Contract (0xABC..., FinalizeCampaign)
     participant VM as 全球 Full/Miner Nodes 的沙盒 VM
-    Note over SC: 週五截止時間已過，但無 Cron Job，合約保持靜止
-    Ext->>SC: 週六發起外部交易 "The Poke" (附帶 Gas 費)
-    SC->>VM: 觸發 FinalizeCampaign()
+    Note over SC: 週五截止時間已過，因無內建 Cron Job，合約完全靜止
+    Ext->>SC: 週六送出外部交易 "The Poke" (支付 Gas 費)
+    SC->>VM: 觸發執行 FinalizeCampaign()
     Note over VM: 讀取共同的 Block Timestamp (週六 > 週五)
-    Note over VM: 各節點以相同輸入確定性計算 → 撥款或開放退款
+    Note over VM: 若 currentBalance >= 10000 撥款給創作者；否則 EnableRefunds()
 ```
 
-圖 9.2 - 智能合約缺乏內建排程, 必須由外部參與者付費發起交易 ("The Poke") 喚醒, 並於沙盒 VM 內讀取區塊時間戳確定性驗證執行 (成大講義 P265).
+圖 9.4 - 智能合約的被動觸發機制: 截止日過後合約不會自動執行, 必須由外部參與者付費送出交易喚醒, 再依據區塊時間戳驗證並執行規則 (成大講義 P265).
 
-時間條件邏輯在鏈上的實際運作依賴兩步驟:
-1. **外部戳動 (The Poke)**: 截止時間過後, 必須由 **任何外部參與者 (External Actor)** — 例如想領款的創作者, 想退費的贊助者, 或收費代跑的鏈下自動化 Bot — 主動發起一筆附帶 Gas 費的交易呼叫 `FinalizeCampaign()`.
-2. **區塊時間驗證 (Validation)**: 合約被喚醒後, VM 讀取打包該筆交易的當下 **區塊時間戳 (Block Timestamp)**, 驗證 `CurrentTime > Deadline` 成立後, 才執行撥款給創作者或解鎖退款的邏輯.
+### 4.3 確定性執行 (Deterministic Execution) 與非確定性來源反例
 
-### 4.3 確定性執行 (Deterministic Execution) 與禁止來源
+講義 P263 特別強調沙盒 VM 的一條絕對鐵律: **給定完全相同的輸入與前序狀態, 地球上每一個節點都必須算出分毫不差的相同輸出與狀態轉換 (Deterministic Execution)**.
 
-為什麼講義 P262–P263 反覆強調沙盒 VM 必須確保 **給定相同輸入, 地球上每一個節點都算出完全相同的結果**?
+用一個具體的崩潰反例就能立刻明白為何必須如此嚴苛: 假設我們允許智能合約直接呼叫外部即時匯率 API `HTTP GET https://api.exchange/eth-usd` 或直接讀取作業系統本機時鐘 `Date.now()` 來決定是否清算一筆貸款:
+- 東京的 Miner 1 在 12:00:00.1 執行該交易, 外部 API 回傳 `ETH = $2999` (觸發清算), Miner 1 算出新世界狀態 `StateRoot_A` 並打包出塊.
+- 兩秒後, 紐約的 Full Node 2 收到這個區塊並照規矩在本地 VM 重演驗證這筆交易, 此時外部 API 回傳 `ETH = $3002` (不觸發清算, 甚至 API 剛好回傳 HTTP 503 逾時!), Full Node 2 算出截然不同的 `StateRoot_B`.
+- 更糟的是, 三年後一台新加入的全節點從創世區塊同步重演這筆歷史交易時, 該網站早就關站了!
 
-因為區塊鏈透過**所有全節點各自重演同一筆交易並比對最終 World State (State Root)** 來維持共識! 如果智能合約的執行結果在不同機器上有哪怕 1 bit 的差異, 節點就會算出不同的狀態雜湊, 立即導致全網共識破裂與永久分叉! 因此智能合約在沙盒 VM 內**嚴格禁止直接存取任何非確定性來源**:
+只要全網節點重演同一筆交易算出的狀態差了 1 bit, 誠實節點就會彼此拒絕合法區塊, 導致 **全網共識徹底分裂**! 因此所有智能合約沙盒 VM (如 EVM, NeoVM) 都嚴格封鎖任何非確定性來源:
+- **禁止讀取本機系統時鐘**: 改用寫死在區塊標頭裡, 所有節點一致看到的 `Block Timestamp`.
+- **禁止直接發起外部網路請求**: 若合約需要即時股價或天氣資料, 必須由鏈下的 **預言機 (Oracle)** 先抓好資料, 再以一筆標準鏈上交易將數值寫入區塊中 — 如此一來該數值就成了帳本上白紙黑字的共同確定輸入, 就算十年後重演結果也一模一樣!
+- **禁止使用硬體真隨機數或平台相依浮點數**: 改用確定性定點整數運算與可驗證隨機協議 (如 VRF 或 Commit-Reveal).
 
-- **不可讀取本機系統時鐘**: 不同機器在不同時刻重演同一歷史區塊 (包含數年後新加入節點的同步重演!), 本機時間完全不同 -> 必須統一讀取區塊標頭中寫死的共識 `Block Timestamp`.
-- **不可直接呼叫外部網路 API (如查即時匯率或天氣)**: 不同節點查詢時外部網站可能回應不同數值, 逾時甚至關站 -> 外部世界資料必須透過 **預言機 (Oracle)** 以標準鏈上交易的形式寫入區塊成為所有節點的共同確定輸入.
-- **不可使用真隨機數或硬體相依浮點數運算**: 必須使用確定性整數算術與鏈上可驗證隨機機制 (如 VRF 或 Commit-Reveal).
+### 4.4 Phase 4 vs Phase 5: 帳本 (Ledger) 與世界狀態 (World State) 的邏輯分離
 
-### 4.4 帳本 (Ledger) vs 世界狀態 (World State) 的邏輯分離
+初學者常問: 合約裡的 `balances[BackerA] = 5` 狀態儲存, 跟 Phase 4 說的區塊鏈帳本是同一份東西嗎? 講義 P266 給出極清晰的銀行類比: 它們雖然都存在同一台全節點的硬碟上, 邏輯上卻是兩種完全不同的資料結構:
 
-講義 P266 釐清了一個極關鍵的儲存觀念: 合約的"狀態儲存"和區塊鏈的"區塊儲存"雖然位於同一台全節點的硬碟上, 邏輯上卻是**兩種截然不同的資料結構**:
+```mermaid
+flowchart LR
+    L["Phase 4: The Ledger (不可變追加歷史，如收據簿: Alice sent 5 ETH)"] -->|"餵入已確認區塊交易"| VM["Phase 5: Sandboxed VM (確定性執行引擎)"]
+    VM -->|"原子更新餘額與合約記憶"| WS["Phase 5: World State (可變當前快照，如資產負債表: Alice=0, ContractA=10)"]
+```
 
-- **Phase 4 — The Ledger (歷史帳本)**: 不可變, 追加寫入的區塊序列 (如銀行的交易收據簿: `"Alice sent 5 ETH"`), 記錄發生過的每一筆歷史交易, 永不覆寫.
-- **Phase 5 — World State (當前世界狀態)**: 可變的鍵值快照資料庫 (如銀行的當前資產負債表: `Alice = 0 ETH, ContractA = 10 ETH`). 每當新區塊到達, VM 依序吃進區塊內的交易並**確定性地更新** World State; 即使刪除本地 World State, 理論上只要從創世區塊 (Genesis Block) 重新依序執行整條 Ledger 仍可重建出完全一致的現況.
+圖 9.5 - 歷史帳本 (Ledger) 與世界狀態 (World State) 的邏輯分離: Ledger 永久記錄所有歷史交易, VM 逐塊確定性執行交易來推動可變的 World State 更新 (成大講義 P266).
 
-## 5. 資料庫與區塊鏈比較, 區塊鏈分類與全學期總結
+- **The Ledger (歷史帳本 — 銀行收據簿)**: 不可變, 純追加的區塊鏈歷史 (`Blk 1 -> Blk 2 -> Blk 3`), 永久記錄每一筆曾發生的交易 (`"Alice sent 5 ETH"`), 永不覆寫.
+- **The World State (世界狀態 — 當前資產負債表)**: 可變的當前快照資料庫 (通常存於 LevelDB/RocksDB), 記錄此刻每個帳戶餘額與合約變數 (`Alice = 0 ETH, ContractA = 10 ETH`). 因為 VM 執行嚴格確定, 就算把本地 World State 整個刪光, 只要從創世區塊把整條 Ledger 重新餵進 VM 執行一遍, 必定能還原出分毫不差的當前 World State!
 
-### 5.1 傳統資料庫 vs 區塊鏈 (P267)
+## 5. 傳統資料庫 vs 區塊鏈, 區塊鏈分類與全學期總結
+
+### 5.1 傳統資料庫與區塊鏈的本質差異 (P267)
 
 | 比較面向 | Traditional Databases | Blockchains |
 | --- | --- | --- |
 | 管理與控制權 | 中央管理者與單一機構控制 | 無單一管理者或中央權威 |
-| 存取控制 | 基於 ACL 與權限控管 | 公鏈允許任何人匿名參與驗證與讀取 |
-| 所有權與稽核 | 資料紀錄缺乏內建密碼學所有權鏈 | 完整密碼學簽章與歷史所有權追溯 ("Your Keys = Your Data") |
-| 吞吐量與延遲 | 極高吞吐量, 低延遲 | 天生較慢 (受限於全球共識與全節點重複執行) |
+| 存取權限 | 基於 ACL 與權限控管 | 公鏈允許任何人匿名參與讀取與驗證 |
+| 密碼學所有權 | 資料紀錄缺乏內建密碼學所有權鏈 | 完整數位簽章與歷史所有權追溯 ("Your Keys = Your Data") |
+| 效能與吞吐量 | 極高吞吐量, 毫秒級低延遲 | 天生較慢 (受限於全球共識與全節點重複執行) |
 
 ### 5.2 公有鏈, 私有鏈與聯盟鏈分類 (P268–P269)
 
-| 特徵 | Public Chain (公鏈) | Private Chain (私鏈) | Consortium Chain (聯盟鏈) |
+不是所有企業場景都需要完全匿名的公鏈, 實務依准入權限分為三類:
+
+| 特徵 | Public Chain (公有鏈) | Private Chain (私有鏈) | Consortium Chain (聯盟鏈) |
 | --- | --- | --- | --- |
-| 准入權限 | 無須許可 (Permissionless): 任何人可匿名跑輕/全/礦工節點 | 許可制 (Permissioned): 中央管理者指定誰能跑驗證節點 | 聯邦制 (Federated): 僅預先核准的跨機構組織能運行驗證節點 |
-| 去中心化與效能 | 去中心化高, 吞吐慢 (需 PoW/PoS) | 去中心化低, 吞吐快 (受信任環境) | 去中心化中, 效能中至快 |
-| 代表案例 | Bitcoin (價值儲存), Ethereum / Solana (智能合約與 DeFi) | 企業內部稽核 (Hyperledger Fabric 內部部署) | 跨境結算與供應鏈 (R3 Corda, Quorum, 跨企業 Hyperledger Fabric) |
+| 准入與節點權限 | **Permissionless**: 任何人皆可匿名運行輕/全/礦工節點 | **Permissioned**: 中央管理者指定誰能運行驗證節點 | **Federated**: 僅預先核准的跨機構組織能運行驗證節點 |
+| 去中心化與效能 | 去中心化高, 效能慢 (需 PoW/PoS) | 去中心化低, 效能快 (受信任環境) | 去中心化中, 效能中至快 |
+| 典型應用與代表 | 加密貨幣, DeFi, 公開 DApps (Bitcoin, Ethereum, Solana) | 企業內部安全稽核與資料庫管理 (內部 Hyperledger Fabric) | 跨境結算與 B2B 供應鏈追蹤 (R3 Corda, Quorum, 跨企業 Fabric) |
 
-### 5.3 全學期分散式系統知識鏈總結
+### 5.3 全學期知識鏈總覽
 
-從 P1 到 P270, 整門課程串起一條完整的工程演進主線:
-- **時間與狀態 ([Ch01](01-logical-clocks-checkpointing.md))**: 無全域實體時鐘下用 Lamport/Vector Clocks 捕捉因果, 用 Chandy-Lamport Marker 拍出一致快照與恢復線.
-- **共識與協調 ([Ch02](02-fault-tolerance-paxos-raft.md), [Ch03](03-zookeeper.md))**: 面對非同步故障與 FLP 邊界, 用 Paxos/Raft/ZAB 與多數 Quorum 建立單一順序, 並在 ZooKeeper 之上組裝設定管理與無驚群分散式鎖.
-- **去中心化散布與路由 ([Ch04](04-peer-to-peer-gossip.md))**: 解除中心目錄後用 Gossip 流行病式擴散與 Chord $O(\log N)$ DHT 定位資源.
-- **一致性合約與交易 ([Ch05](05-consistency-replication-transactions.md))**: 權衡 Strict/Sequential/Causal/Eventual 一致性光譜, 以 ACID Isolation, 2PL/OCC/MVCC 與 2PC 守護跨節點交易.
-- **大規模儲存, 批次與串流 ([Ch06](06-leveldb-hbase.md), [Ch07](07-hdfs-mapreduce-yarn-spark.md), [Ch08](08-kafka-stream-processing.md))**: 以 LSM-Tree 與 Bloom Filter 擊破磁碟隨機寫入放大, 用 HDFS/YARN/Spark Lineage 撐起大數據批次與記憶體運算, 再用 Kafka `sendfile()` 零拷貝與 Changelog 還原實現高吞吐有狀態串流.
-- **開放無信任帳本 (本章 Ch09)**: 將 Gossip, LSM-Tree (World State), Watermark 同步與密碼學共識匯聚成去中心化帳本與確定性智能合約平台.
+回望整學期從 P1 到 P270 的知識脈絡, 每一章都在回答上一章留下的工程問題:
+- [Chapter 01](01-logical-clocks-checkpointing.md): 沒有全域實體時鐘時, 用 Lamport/Vector Clocks 捕捉因果關係, 用 Chandy-Lamport Marker 拍出一致全域快照與恢復線.
+- [Chapter 02](02-fault-tolerance-paxos-raft.md) & [Chapter 03](03-zookeeper.md): 面對非同步故障與 FLP 限制, 用 Majority Quorum 與 Paxos/Raft/ZAB 確立單一操作順序, 並在 ZooKeeper 之上組裝設定管理與無驚群分散式鎖.
+- [Chapter 04](04-peer-to-peer-gossip.md): 撤除中心伺服器後, 用 Gossip 流行病式擴散與 Chord $O(\log N)$ DHT 在開放對等網路定位資料.
+- [Chapter 05](05-consistency-replication-transactions.md): 在多副本讀寫與跨節點多紀錄更新之間, 權衡 Strict/Sequential/Causal/Eventual 一致性光譜, 並以 ACID Isolation, 2PL/OCC/MVCC 與 2PC 守護交易正確性.
+- [Chapter 06](06-leveldb-hbase.md), [Chapter 07](07-hdfs-mapreduce-yarn-spark.md) & [Chapter 08](08-kafka-stream-processing.md): 面對硬碟物理瓶頸與海量資料, 用 LSM-Tree 與 Bloom Filter 擊破寫入放大, 用 HDFS/MapReduce/YARN/Spark Lineage 承載大數據批次與迭代計算, 再以 Kafka `sendfile()` 零拷貝與 Changelog 還原實現即時有狀態串流.
+- 本章 (Chapter 09): 當信任邊界徹底瓦解, 將 P2P Gossip, LSM-Tree (World State), Watermark 同步與密碼學共識融為去中心化不可變帳本與確定性智能合約平台.
 
 ## 6. 英文選擇題與逐項解析
 
 ### Q1 — PoW Forks and the Longest Chain Rule
 
-During a temporary network partition in a Proof-of-Work blockchain, Branch A grows to Block 55 while Branch B grows to Block 56 (same per-block difficulty). Once the partition heals, how do honest nodes resolve the fork?
+During a temporary network partition in a Proof-of-Work blockchain, Branch A mines up to Block 55 (containing valid transaction `tx_alice`) while Branch B mines up to Block 56 (same per-block difficulty, without `tx_alice`). Once the partition heals, what happens?
 
-- A. Honest nodes permanently merge both branches so transactions in both Block 55(A) and Block 56(B) remain in two active tips forever.
-- B. Honest nodes adopt Branch B as the winning chain (most cumulative PoW); Branch A is orphaned, and valid transactions unique to Branch A are returned to the Mempool.
-- C. A central Clearing House votes to pick Branch A and deletes Branch B.
-- D. All nodes halt permanently because PoW chooses CP over AP during a partition.
+- A. Honest nodes permanently keep both tips active so both branches stay valid forever.
+- B. Honest nodes adopt Branch B as the winning chain (most cumulative PoW); Branch A becomes orphaned, and valid unincluded transactions like `tx_alice` are returned to the Mempool.
+- C. A centralized Clearing House chooses Branch A and permanently deletes `tx_alice`.
+- D. Mining halts on both sides during the partition because PoW prioritizes CP over AP.
 
-**答案: B.** A: 網路癒合後不會維持雙主鏈並存, 必須收斂至單一鏈. B: 依最長鏈原則 (最大累積工作量), 高度 56 的 B 分支勝出, A 分支成孤鏈且其未收錄交易退回 Mempool. C: 公鏈無中央清算機構裁決. D: PoW 分區期間允許兩側繼續產塊, 傾向可用性與最終一致性 (AP).
+**答案: B.** A: 網路癒合後全網收斂至單一主鏈, 不會永久雙鏈並存. B: 依最長鏈原則 (最大累積工作量), B 分支勝出, A 分支成孤鏈且其未收錄合法交易退回 Mempool 等待重新打包. C: 公鏈無中央清算機構. D: 分區期間 PoW 允許兩側持續出塊, 傾向可用性與最終一致性 (AP).
 
 ### Q2 — Reactive nature of Smart Contracts
 
-A crowdfunding smart contract has a deadline of Friday at 23:59. After Friday passes with funding below the goal, why do refunds NOT execute automatically at midnight without external interaction?
+A crowdfunding smart contract specifies a deadline of Friday 23:59. Friday passes with funding below the goal, yet no refunds occur at Saturday 00:00. Why?
 
-- A. Because smart contracts are passive/reactive and blockchains have no built-in cron jobs or timers; an external actor (creator, backer, or bot) must send a gas-paying transaction to trigger the contract, which then checks the current Block Timestamp.
-- B. Because smart contracts can only run once during deployment and can never be invoked again.
-- C. Because smart contract code is stored only on the creator's laptop.
-- D. Because funds are never actually locked inside the contract address.
+- A. Because blockchains are passive/reactive and have no built-in timers or cron jobs; an external actor (creator, backer, or bot) must send a gas-paying transaction to trigger the contract, which then validates the current Block Timestamp.
+- B. Because smart contracts execute only once during deployment and cannot be called afterward.
+- C. Because funds are never actually locked at the contract address.
+- D. Because Block Timestamps cannot be read by a smart contract VM.
 
-**答案: A.** A: 正確對應講義 P265 的被動觸發 (The Poke) 與區塊時間戳驗證機制. B: 部署是一次性, 但後續可透過交易多次觸發呼叫. C: 合約部署於全網帳本並由所有全節點執行. D: 贊助資金確實鎖定在合約地址託管.
+**答案: A.** A: 精確對應講義 P265 的被動觸發 (The Poke) 與區塊時間戳檢查. B: 部署為一次性, 往後可透過交易反覆觸發執行. C: 資金確實鎖定在合約數位託管位址中. D: VM 正是讀取共識區塊時間戳進行期限驗證.
 
 ### Q3 — Deterministic execution of Smart Contracts
 
-Why must a Smart Contract Virtual Machine (e.g., EVM or NeoVM) guarantee deterministic execution and prohibit direct calls to external HTTP APIs or local wall-clock time?
+Why must a Smart Contract Virtual Machine prohibit contracts from directly invoking external HTTP APIs or reading a node's local wall-clock time?
 
-- A. Because external HTTP APIs are too fast for blockchain nodes to handle.
-- B. Because every Full Node and Miner worldwide independently re-executes the contract transaction to verify the resulting World State; any non-deterministic output would cause nodes to compute divergent states and break consensus.
-- C. Because smart contracts are only executed on a single Light Node.
-- D. Because determinism eliminates the need for digital signatures.
+- A. Because external HTTP APIs return data too quickly for a blockchain to process.
+- B. Because every Full Node and Miner worldwide must independently re-execute the transaction and arrive at the exact same World State; non-deterministic inputs would yield divergent states across nodes and break consensus.
+- C. Because smart contracts execute exclusively on mobile Light Nodes.
+- D. Because determinism removes the need for ECDSA signatures on write transactions.
 
-**答案: B.** A: 問題在於各節點取得結果可能不一致 (甚至歷史重演時 API 已改變), 而非速度太快. B: 全球全節點獨立重演驗證同一狀態轉換, 必須確保給定相同輸入必得完全相同輸出. C: 輕節點不執行完整合約驗證, 全節點與礦工才執行. D: 交易授權仍必須依賴 ECC 數位簽章.
+**答案: B.** A: 真正問題是不同節點在不同時刻取得不同結果 (甚至歷史重演時 API 已變動或下線). B: 全球全節點獨立重演驗證同一狀態轉換, 必須確保給定相同輸入必得完全相同輸出. C: 輕節點不執行完整合約, 全節點與礦工才執行. D: 寫入授權仍必須依靠 ECDSA 數位簽章.
 
-### Q4 — Merkle Tree and Light Nodes
+### Q4 — Merkle Tree and Light Node verification
 
-How does a Merkle Tree in each Block Header help a mobile Light Node verify that a specific transaction `Tx0` was included in a block?
+How does a Merkle Tree allow a mobile Light Node to verify that transaction `Tx0` was included in a block without downloading the entire block body?
 
-- A. The Light Node downloads every transaction in the entire blockchain history and runs PoW mining.
-- B. The Light Node stores only Block Headers (including Merkle Roots) and verifies `Tx0` using a compact set of sibling hashes ($O(\log N)$ Merkle Proof) that recomputes the matching Merkle Root.
-- C. The Merkle Tree encrypts the user's private key inside the block header.
-- D. The Merkle Tree guarantees that no temporary forks can ever occur.
+- A. The Light Node runs PoW mining on every transaction in history.
+- B. The Light Node stores only Block Headers (with Merkle Roots) and verifies `Tx0` using $O(\log N)$ sibling hashes (a Merkle Proof) to recompute and match the trusted Merkle Root.
+- C. The Merkle Tree encrypts every user's private key inside the header.
+- D. The Merkle Tree prevents temporary forks from ever happening during network partitions.
 
-**答案: B.** A: 那是全節點/礦工的負擔, 非輕節點. B: 透過兄弟節點雜湊重算比對 Merkle Root 即可驗證包含性, 無須下載完整區塊體. C: Merkle Tree 用於雜湊摘要聚合, 非加密私鑰. D: 分叉由網路延遲與多礦工競爭造成, 由最長鏈原則收斂.
+**答案: B.** A: 這是礦工與全節點工作, 非輕節點. B: 只需兄弟節點雜湊重算比對標頭中的 Merkle Root 即可完成包含性驗證. C: Merkle Tree 用於雜湊摘要聚合, 非私鑰加密. D: 分叉源於網路延遲與多礦工競爭, 由最長鏈原則收斂.
 
 ### Q5 — Ledger vs World State
 
 In a Full Node's architecture, what is the logical distinction between the Ledger (Phase 4) and the World State (Phase 5)?
 
 - A. The Ledger is a mutable balance sheet stored in RAM, while the World State is an immutable history of flat `.blk` files.
-- B. The Ledger is the immutable, append-only history of all blocks and transactions, whereas the World State is the mutable current snapshot (e.g., account balances and contract storage, often backed by LevelDB/RocksDB) updated as the VM executes blocks.
-- C. They are identical copies of the Mempool.
-- D. World State is only maintained by Light Nodes.
+- B. The Ledger is the immutable, append-only history of all blocks and transactions, whereas the World State is the mutable current snapshot (account balances and contract storage, commonly backed by LevelDB/RocksDB) updated deterministically by the VM.
+- C. Both refer to the unconfirmed transactions waiting in the Mempool.
+- D. Only Light Nodes store the World State.
 
-**答案: B.** A: 兩者定義完全寫反. B: 精確區分歷史收據簿 (Immutable Ledger) 與當前資產負債快照 (Mutable World State). C: Mempool 存的是尚未確認的待打包交易. D: 輕節點僅保存標頭, 全節點才維護 World State.
+**答案: B.** A: 定義完全相反. B: 正確區分不可變收據簿 (Ledger) 與可變資產負債快照 (World State). C: Mempool 存的是尚未打包上鏈的待確認交易. D: 輕節點僅存 Block Headers, 全節點才維護完整 World State.
 
 ## 7. 來源與投影片對照
 
 | 講義 | 主題 | 算例與圖解 |
 | --- | --- | --- |
-| P239–P243 | 去中心化帳本與五域讀寫工作流 | Read (免費直查) vs Write (五域全路徑), 軟體堆疊對照表 |
-| P244–P250 | ECC/ECDSA 簽章, `ethers.js`, 節點分類與 Mempool | 256-bit ECC vs 3072-bit RSA, Light/Full/Miner, Gas 誘因 |
-| P251–P253 | 多重寫入者, PoW Nonce 謎題與 PoW vs PoS 演進 | 前導 `"00"` 原例 (Nonce $= 42$), PoS 節能與 Slashing |
-| P254–P256 | 區塊雜湊鏈, 節點儲存剖析與 Merkle Tree | Flat Files + LevelDB/RocksDB, `Tx0..Tx3` Merkle Tree |
-| P257–P260 | PoW 分叉, 最長鏈原則, 篡改拒絕與 Headers-First 同步 | 圖 9.1, Block 53 分叉 (`55(A)` 孤鏈 vs `56(B)` 勝出), Watermark |
-| P261–P266 | Smart Contract 託管, 被動觸發, 確定性執行與帳本/狀態分離 | 圖 9.2, `KickstarterContract` 週五截止 + 週六外部觸發 |
-| P267–P270 | 傳統 DB vs Blockchain, 公/私/聯盟鏈與全章總結 | Public / Private / Consortium 比較表 |
+| P239–P243 | 去中心化帳本與五域讀寫工作流 | 圖 9.1, Read (免費直查) vs Write (五域全路徑), 軟體堆疊表 |
+| P244–P250 | ECC/ECDSA 簽驗, `ethers.js`, 節點分類與 Mempool | 圖 9.2, 256-bit ECC vs 3072-bit RSA, Light/Full/Miner, Gas 誘因 |
+| P251–P253 | 多重寫入者, PoW Nonce 謎題與 PoS 演進 | 前導 `"00"` 原例 (Nonce $= 42$), PoS 節能 $99.95\%$ 與 Slashing |
+| P254–P256 | 區塊雜湊鏈, 全節點儲存分層與 Merkle Tree | Flat `.blk` + LevelDB/RocksDB, `Tx0` 僅憑 `[H1, H5]` 驗證 |
+| P257–P260 | PoW 分叉, 最長鏈原則, 篡改拒絕與 Headers-First Sync | 圖 9.3, Block 53 分叉重組與 `tx_alice`/`tx_bob` 退回 Mempool, 51% 邊界 |
+| P261–P266 | Smart Contract 託管, 被動觸發, 確定性執行與帳本/狀態分離 | 圖 9.4–9.5, `KickstarterContract` 週五截止 + 週六喚醒, 外部 API 分叉反例 |
+| P267–P270 | 傳統 DB vs Blockchain, 公/私/聯盟鏈與全學期知識鏈 | Public / Private / Consortium 比較表 |
 
 - 成大講義: Prof. Hung-Chang Hsiao, *Distributed Systems* (Fall 2026), `reference/整包.pdf` P239–P270.
 - 經典論文與文件背景: Nakamoto (2008) *Bitcoin: A Peer-to-Peer Electronic Cash System*; Buterin (2014) / Wood (2014) Ethereum Whitepaper & Yellow Paper (EVM 確定性執行與狀態轉換模型); Merkle (1987) 數位簽章與 Merkle Tree 認證結構.
 
-執行 `python3 tools/verify-remaining-chapters.py` 可核算本章的 Merkle Root 計算與包含證明, 簡化 PoW Nonce 搜索與分叉最長鏈重組退回 Mempool 模擬.
+執行 `python3 tools/verify-remaining-chapters.py` 可核算本章的 Merkle Proof 包含驗證, 簡化 PoW Nonce 搜索, 分叉最長鏈重組退回 Mempool 與被動智能合約條件檢查模擬.
