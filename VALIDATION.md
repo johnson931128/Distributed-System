@@ -161,15 +161,16 @@ ZooKeeper 部分驗證的是有限隊列、CAS 與前驅消失的教學交錯；
 | 練習題與圖解數量 | 新增 25 題英文單選題（每章 5 題，均附 A–D 解析）與 12 張內嵌原創 Mermaid 圖（已移除 `<br/>` HTML 標籤以提高雙平台相容性），每張圖皆附完整文字推演。 |
 | 學習進度保護 | 保持使用者既有進度（P1–P62 已學習），Chapter 03–09 均標示為 `待閱讀/已整理`。 |
 
-### GitHub 線上實際渲染驗證（2026-11-27）
+### GitHub 線上實際渲染驗證（2026-11-27／2026-11-29 教材級重構複驗）
 
-推送至 `origin/main` 後，以無頭 Chrome（Playwright）實際載入公開 Repository 的 7 個線上頁面（`README.md`、`notes/README.md` 及 `notes/05`–`09`）並滾動觸發完整渲染與截圖目檢：
+推送至 `origin/main` 後，以無頭 Chrome（Playwright）實際載入公開 Repository 的線上頁面並滾動觸發完整渲染與截圖目檢：
 
 | 項目 | 線上實測結果 |
 | --- | --- |
-| 頁面存取與表格 | 7 頁全數回傳 HTTP 200，Markdown 表格與跨章節導覽連結正常顯示。 |
-| GitHub LaTeX 渲染 | 全數 `<math-renderer>` 元件（359+ 處）皆正常轉譯為 MathJax，0 處 `merror`；初檢在 Chapter 09 §3.4 發現 `$1$–$4\text{ MB}$` 因破折號緊鄰 `$` 未被 GitHub 解析，已改為 `$1$ 至 $4\text{ MB}$` 並重新推送複驗通過（0 處未解析 `$` 或 `**`）。 |
-| GitHub Mermaid 渲染 | Chapter 05–09 共 12 張 Mermaid 圖全數於 `viewscreen.githubusercontent.com` iframe 內成功生成 SVG（`err=False`），無語法錯誤，且已實際截圖目檢。 |
+| 教材級重構涵蓋範圍 | Chapter 02 補入 Learner 擴展唯讀副本與多數門檻數值算例；Chapter 05–09 全面重構為完整課本敘述（含講義驗證英文原文引言、正反例推演、八組嚴格概念區分、考點深度算例與 24 張內嵌 Mermaid 圖）。 |
+| 頁面存取與表格 | `README.md`、`notes/README.md`、`notes/02`、`notes/05`–`09`、`VALIDATION.md` 全數回傳 HTTP 200，表格與跨章節導覽正常顯示。 |
+| GitHub LaTeX 渲染 | 全數 `<math-renderer>` 元件（Ch02 42 處、Ch05 347 處、Ch06 79 處、Ch07 85 處、Ch08 19 處、Ch09 14 處）皆正常轉譯為 MathJax，0 處 `merror`；初檢捕獲的 Ch09 `$1$–$4\text{ MB}$` 與 Ch06 `($O(K)$)` 行內解析邊界均已修正並推送複驗為 0 處未解析 `$` 或 `**`。 |
+| GitHub Mermaid 渲染 | Chapter 05–09 全數 24 張 Mermaid 圖（Ch05 8 張、Ch06 3 張、Ch07 5 張、Ch08 3 張、Ch09 5 張）皆於 `viewscreen.githubusercontent.com` iframe 內成功生成 SVG（`err=False`）並經截圖目檢。 |
 
 ### 尚未執行的驗收（誠實標註）
 
