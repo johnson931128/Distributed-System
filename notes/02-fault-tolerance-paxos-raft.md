@@ -73,6 +73,12 @@ A 掉電停止執行, 屬於當機故障 (Crash Failure). 它仍在運作卻漏�
 
 X 的預訂送達後, **提議者 (Proposer)** 發起一輪協商. **接受者 (Acceptor)** 保存已做的承諾和曾接受的提案, 供之後的輪次查詢. **學習者 (Learner)** 在取得多數接受的證據後, 把選定結果交給應用. 同一台伺服器可同時擔任三個角色, 多數只計接受者的票.
 
+將 Learner 與投票角色拆開, 有一個重要的工程目的: 讓系統可以在不拖慢寫入共識的前提下橫向擴展唯讀副本 (成大講義 P51, P57):
+
+> Learners do not vote, meaning they do not add to the quorum network overhead. They are highly useful for scaling read-only replicas in distributed databases, allowing asynchronous state updates without slowing down the core consensus.
+
+假設系統原本有 5 台 Acceptors, 寫入只需要 $q=\left\lfloor\frac{5}{2}\right\rfloor+1=3$ 票即可選定. 如果業務讀取流量暴增, 我們想額外增加 20 台伺服器幫忙分擔查詢, 有兩種配置方式: 若把這 20 台全都加入 Acceptor 群體, 總投票者變成 25 台, 每次寫入的多數門檻便膨脹到 $q=13$, 跨網路收集 13 份持久確認會大幅拉高寫入延遲與網路開銷; 相對地, 若將新增的 20 台設為只接收提交結果的 **Learner**, 核心投票群體維持 5 台 ($q=3$), 寫入選定後再非同步把已確定的結果推播給各 Learner 更新狀態機. 這種分工讓唯讀查詢可以水平擴展, 代價是 Learner 在收到通知並套用前可能短暫落後於最新寫入, 且 Learner 在確認共識已被證明前, 絕不能把尚未確定的中間狀態暴露給外部讀取 (P57).
+
 ### 5.2 不可混用的狀態
 
 | 名稱 | 意義 | 不能推論 |
