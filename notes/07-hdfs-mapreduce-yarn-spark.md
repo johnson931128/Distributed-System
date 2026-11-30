@@ -30,6 +30,10 @@
 - **雙層間接 (Double Indirect)**: 索引的索引, 容量達 GB 級.
 - **三層間接 (Triple Indirect)**: 三層索引樹, 容量延伸至 TB 級.
 
+![Unix File System (UFS) Inode 直接與三層間接索引結構 (成大講義 P188)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch07-ufs-inode.png)
+
+圖 7.1 - UFS Inode 多層指標結構: 以 Direct Blocks 加速小檔, 再透過一/二/三層間接指標延伸至 TB 級大檔 (成大講義 P188).
+
 結果是無論檔案多大, 系統在 **最多三層間接磁碟查找** 內就能定位到任意偏移量的區塊. 這個 "Inode 代表一個檔案中繼資料物件" 的觀念, 馬上就會在分散式版本 HDFS 裡引爆一個著名的記憶體瓶頸.
 
 ## 2. HDFS 架構, 機架感知放置與 NameNode 小檔案記憶體瓶頸
@@ -45,6 +49,10 @@ HDFS 將"查詢檔案位置"與"傳輸實際位元組"徹底解耦成兩種角�
 - **類 POSIX 介面與單次寫入優化** (P190): 用戶端透過類似標準檔案系統的介面 (`open`, `creat`, `close`, `read`, `write`, `lseek`, `stat`, `unlink`) 操作檔案, 但 HDFS 專為"一次寫入, 多次大量串流讀取"優化, 不支援對既有檔案任意位置做隨機覆寫.
 - **資料管線 (Data Pipelining)** (P191): 當用戶端寫入一個需要 3 份副本的區塊時, 它 **不會** 自己把同一份資料對外傳送三次 (那會讓用戶端網路出口立刻塞爆), 而是將資料切成小封包寫給第一台 DataNode, 第一台邊收邊串流轉發給第二台, 第二台再轉發給第三台, 讓整個鏈路的網路頻寬並行運作.
 
+![HDFS 控制面 NameNode 與資料面 DataNode 架構 (成大講義 P189)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch07-hdfs-architecture.png)
+
+圖 7.2 - HDFS 架構: NameNode 將全量中繼資料常駐 RAM 處理中繼資料查詢, Client 則直接與 DataNode 傳輸大型資料區塊 (成大講義 P189).
+
 ### 2.2 機架感知副本放置策略 (Default Replication Factor = 3)
 
 普通商用硬碟隨時會壞, 整個機架的電源或頂端交換器 (Top-of-Rack Switch) 也可能故障. HDFS 預設將每個區塊保存 $3$ 份副本, 並採用 **機架感知 (Rack-Aware) 放置策略** (P192):
@@ -53,14 +61,9 @@ HDFS 將"查詢檔案位置"與"傳輸實際位元組"徹底解耦成兩種角�
 2. **Replica 2**: 放在 **另一個不同的遠端機架 (Remote Rack)**, 確保即使整個本地機架斷電或交換器故障, 資料依然安全存活.
 3. **Replica 3**: 放在 **與 Replica 2 同一個遠端機架的另一台節點**. 為什麼不把三份副本分散在三個不同機架? 因為核心網路交換器的跨機架頻寬最昂貴! 把第 2 與第 3 份放在同一遠端機架的不同機器上, 寫入管線只需 **跨機架傳輸一次** (Node A -> Node C), 最後一段 (Node C -> Node D) 留在機架內部傳輸, 同時兼顧"容忍任意單機架故障"與"節省跨機架寫入流量".
 
-```mermaid
-flowchart LR
-    C["Client (位於 Rack 1)"] -->|"1. Pipeline 寫入本地"| N1["Rack 1: Node A (Replica 1)"]
-    N1 -->|"2. 跨機架轉發 (僅一次)"| N2["Rack 2: Node C (Replica 2)"]
-    N2 -->|"3. 同機架內轉發"| N3["Rack 2: Node D (Replica 3)"]
-```
+![HDFS 機架感知三副本放置策略 (成大講義 P192)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch07-hdfs-block-placement.png)
 
-圖 7.1 - HDFS 預設三副本放置策略與 Data Pipelining: 橫跨兩個機架以防交換器單點故障, 同時將第二與第三副本置於同遠端機架減少跨機架流量 (成大講義 P191–P192).
+圖 7.3 - HDFS 預設三副本機架感知放置與 Data Pipelining: Replica 1 在本地機架, Replica 2 與 3 在同一遠端機架的不同節點以節省跨機架頻寬 (成大講義 P192).
 
 ### 2.3 NameNode 瓶頸: 小檔案問題 (The Small File Problem)
 
@@ -103,25 +106,19 @@ $$
 
 以講義 P195–P198 的經典 WordCount 範例 (`Doc 1: "good bad"`, `Doc 2: "bad"`) 完整追蹤一筆資料從讀取到輸出的每一站:
 
-```mermaid
-flowchart LR
-    D1["Doc 1: good bad"] --> M1["Map 1"]
-    D2["Doc 2: bad"] --> M2["Map 2"]
-    M1 -->|"Combiner + Partitioner (Local FS)"| SH["Shuffle & Sort (Network Pull)"]
-    M2 -->|"Combiner + Partitioner (Local FS)"| SH
-    SH -->|"good: [1]"| R1["Reduce 1 → (good, 1)"]
-    SH -->|"bad: [1, 1]"| R2["Reduce 2 → (bad, 2)"]
-    R1 --> OUT["寫入 HDFS 最終輸出"]
-    R2 --> OUT
-```
+![MapReduce WordCount 完整資料流與虛擬碼 (成大講義 P195)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch07-mapreduce-wordcount.png)
 
-圖 7.2 - MapReduce 完整執行管線: Mapper 輸出先經 Combiner 預聚合與 Partitioner 分區落入本地檔案系統, 再由 Reducer 經網路拉取, 排序與歸約後寫回 HDFS (成大講義 P195, P197–P198).
+圖 7.4 - MapReduce WordCount 原例: 從 `Doc 1: "good bad"` 與 `Doc 2: "bad"` 經 Map, Shuffle & Sort 彙整至 Reduce 輸出 (成大講義 P195).
 
 1. **Mapper 階段 (P195, P197)**:
    -`map` 讀取輸入分片 (Input Split), 逐字輸出 `(w, 1)`, 產生 `(good, 1)`, `(bad, 1)` 與 `(bad, 1)`.
    - **Combiner (本地預聚合)**: 如果單一文件出現一萬次 `"the"`, 直接把一萬對 `(the, 1)` 透過網路送給 Reducer 會浪費大量頻寬. Combiner 在 Mapper 本地先做預聚合, 把多個 `(the, 1)` 合併為 `(the, 2)` 甚至 `(the, 10000)` 再送上網路. 這裡有個經典陷阱: **Combiner 只能套用在滿足結合律與交換律的運算上!** 加總 (`sum`) 與取最大值 (`max`) 可以安全使用 Combiner, 但 **求算術平均 (`avg`) 絕不能直接把平均函式當成 Combiner** — 例如文件 1 有 `[2, 4]` (平均 3), 文件 2 有 `[6]` (平均 6), 若直接平均兩個局部平均得到 $(3+6)/2 = 4.5$, 但真實全域平均其實是 $(2+4+6)/3 = 4$! 正確做法是讓 Combiner 傳遞 `(sum, count)` 二元組.
    - **Partitioner (分區器)**: 決定每個鍵該送給 $R$ 位 Reducer 中的哪一位, 預設規則為 $\mathrm{hash}(\text{key}) \bmod R$, 確保所有相同的鍵必定被路由到同一台 Reducer.
    - **落盤位置**: Mapper 的中間輸出寫在 Worker 的 **本地檔案系統 (Local File System)** 而 **不是 HDFS**! 因為中間結果屬短暫過渡檔, 寫入 HDFS 複製三份太浪費; 萬一該台 Mapper 在 Shuffle 完成前當機, 框架只要重跑該 Map Task 重新產生即可.
+![Mapper 端 Combiner 預聚合與 Partitioner 分區落入本地檔案系統 (成大講義 P197)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch07-mapper-combiner-partitioner.png)
+
+圖 7.5 - Mapper 端細部管線: Combiner 本地預聚合減少網路流量, Partitioner 以 `hash(key) mod R` 分區並暫存於 Local File System 而非 HDFS (成大講義 P197).
+
 2. **Reducer 階段 (P198)**:
    - **Shuffling (Pull)**: 各 Reducer 主動透過網路向所有已完成的 Mapper 拉取屬於自己分區的中間檔案. 只要早期 Mapper 一完成, Shuffling 就可以立刻啟動, 與尚未結束的 Map 任務重疊執行以壓縮總耗時.
    - **Sorting**: Reducer 在本地將拉回的紀錄依鍵排序並把相同鍵分組聚合, 得到 `good -> [1]` 與 `bad -> [1, 1]`.
@@ -130,6 +127,10 @@ flowchart LR
 ### 3.2 Classic Hadoop 1.0 與 Data Locality 的極限
 
 在 Classic Hadoop 1.0 中 (P196), 主節點運行 **JobTracker**, 各工作節點同時運行 **TaskTracker** 與 HDFS DataNode. 為了避免把數百 TB 的輸入檔案跨網路搬來搬去, JobTracker 實踐 **資料局部性 (Data Locality — 移動計算而非移動資料)**: 先問 NameNode 目標區塊在哪幾台 DataNode 上, 再優先把 Map Task 派往 **同一台實體機器** 的 TaskTracker 進行本地磁碟讀取.
+
+![Classic Hadoop 1.0 JobTracker/TaskTracker 與 Data Locality 架構 (成大講義 P196)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch07-hadoop1-locality.png)
+
+圖 7.6 - Classic Hadoop 1.0 架構: JobTracker 依據 NameNode 資訊將 Map Task 派發至 HDFS 區塊所在的同一台節點以實踐 Data Locality (成大講義 P196).
 
 但隨著叢集突破數千節點, Classic Hadoop 1.0 撞上兩道高牆 (P196, P199):
 1. **JobTracker 單體瓶頸 (Monolithic Design)**: 單一主控程序同時負責"全叢集硬體資源排程"與"所有作業內部成千上萬個任務的監控與重試", 記憶體與 CPU 迅速耗盡.
@@ -143,23 +144,9 @@ flowchart LR
 - **NodeManager (NM)**: 駐守各工作節點的代理程序, 負責回報本機資源並啟動受隔離的執行環境 **Containers**.
 - **ApplicationMaster (AM)**: **每個提交的應用程式各自啟動一個專屬的 AM** (本身也跑在某台 NM 的 Container 裡). AM 負責向 RM 申請所需的 Containers, 聯絡各 NM 啟動任務並監控失敗重試. 因為監控壓力分散到每個應用專屬的 AM, 叢集擴展性大增, 且 MapReduce, Spark, Flink 與 Giraph 得以透過各自專屬的 AM 共享同一套實體叢集與 HDFS!
 
-```mermaid
-sequenceDiagram
-    participant C as Client
-    participant RM as YARN ResourceManager
-    participant NM1 as NodeManager 1
-    participant AM as AppMaster (於 NM1 Container)
-    participant NM2 as NodeManager 2
-    C->>RM: 1. Submit Application
-    RM->>NM1: 2. 分配第一個 Container 並啟動 AM
-    NM1->>AM: 啟動 ApplicationMaster
-    AM->>RM: 3. 向 RM 協商申請工作 Containers (含 Data Locality 偏好)
-    RM-->>AM: 核發 Containers 租約 (位於 NM1, NM2)
-    AM->>NM1: 4. 啟動 Task Container 1
-    AM->>NM2: 4. 啟動 Task Containers 2, 3
-```
+![Apache YARN 核心架構與執行步驟 (成大講義 P200)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch07-yarn-architecture.png)
 
-圖 7.3 - YARN 執行流程: RM 僅負責資源分配與啟動 AM, 任務排程與容錯監控下放給每應用專屬的 ApplicationMaster (成大講義 P200).
+圖 7.7 - YARN 解耦架構與四步驟執行流: 1. Submit App -> 2. Launch AM -> 3. Request Containers -> 4. Launch Tasks (成大講義 P200).
 
 ### 4.1 多租戶排程器: Capacity Scheduler vs Fair Scheduler
 
@@ -168,6 +155,10 @@ sequenceDiagram
 - **Hadoop Capacity Scheduler (HCS)**: 採 **階層式組織佇列 (Hierarchical Queues)**, 例如將叢集切成 `Prod (50%)` 與 `Dev (50%)`, `Dev` 下再切成 `D1 (25%)` 與 `D2 (25%)`. 如果 `Prod` 暫時空閒, `Dev` 可以彈性借用其閒置容量; 在講義介紹的基本設定中, 它採 **非搶佔 (No Preemption)** 策略, 收回容量時不強殺別人的執行中任務, 而是等它們自然結束 (註: 實務新版 Capacity Scheduler 亦已支援透過設定啟用搶佔).
 - **Hadoop Fair Scheduler (HFS)**: 採 **動態均分 (Equal Sharing)**. 時間 1 只有 Job A 時, Job A 吃滿 `100%`; 時間 2 當 Job B 到達, 叢集動態重新均分為 Job A `50%` 與 Job B `50%`. 如果某個資源池長期拿不到保證的最低份額, Fair Scheduler 會啟用 **搶佔 (Preemption)**, 強制殺掉超額資源池裡近期啟動的任務來回收資源.
 - **為什麼搶佔要求任務具備冪等性 (Idempotence)?** 被強殺的任務之後會被框架重新啟動執行. 想像一個寫入資料庫的任務若不是冪等的 (例如直接執行 `UPDATE balance = balance + 100` 且未做交易保護或去重), 它在寫完後尚未回報完成前遭搶佔重跑, 結果會變成加了兩次 `100`! 唯有確保任務冪等 (重跑多次與跑一次結果完全相同, 或透過原子提交切換輸出目錄), 排程器才能安全搶佔.
+
+![YARN Capacity Scheduler 與 Fair Scheduler 比較 (成大講義 P201)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch07-yarn-schedulers.png)
+
+圖 7.8 - Capacity Scheduler 階層式組織佇列 vs Fair Scheduler 動態均分與搶佔機制 (成大講義 P201).
 
 ### 4.2 多維資源排程: Dominant Resource Fairness (DRF)
 
@@ -257,34 +248,17 @@ errs.count()
 3. Spark Driver 察覺 `P1` 遺失後, **不需要重跑整個作業, 也不必重新計算健康的 `P0, P2, P3`**! 它查閱 Lineage 圖, 發現 `Mapped(P1)` 只依賴 `Filtered(P1)`, 而 `Filtered(P1)` 只依賴穩定存放在 HDFS 的 `HDFS(P1)`.
 4. Driver 立刻將一個恢復任務派發給存活節點 (例如 Worker 3), 只針對 `P1` 單獨重演 `HDFS(P1) -> filter -> map`, 瞬間重建出與故障前完全一模一樣的 `Mapped(P1)`!
 
-```mermaid
-flowchart LR
-    H["HDFS File (穩定儲存: P0, P1, P2, P3)"] -->|"filter() [Narrow]"| F["Filtered RDD (P0..P3)"]
-    F -->|"map() [Narrow]"| M["Mapped RDD (P0..P3 駐留 RAM)"]
-    M -.->|"Worker 2 崩潰遺失 P1"| R["沿 Lineage 僅重算 P1: HDFS(P1) → filter → map"]
-```
+![Spark RDD Lineage 血緣圖容錯重算 (成大講義 P207)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch07-spark-lineage.png)
 
-圖 7.4 - RDD Lineage 局部容錯重算: 故障時不需回頭重算健康分區, 也不需平時在 RAM 維護三副本, 只需沿確定性血緣重建遺失的那個分區 (成大講義 P207).
+圖 7.9 - Spark RDD Lineage Graph: 紀錄從 HDFS 出發的確定性轉換 (`filter() -> map()`), 單一分區遺失時只需沿血緣局部重算該分區 (成大講義 P207).
 
 ### 5.3 Narrow Dependencies vs Wide Dependencies: 決定重算代價與 Stage 切分
 
 Lineage 重算是不是永遠都只要重算一個父分區? 不一定! 這取決於父子 RDD 之間的 **相依關係型態** (P208):
 
-```mermaid
-flowchart LR
-    subgraph Narrow["窄相依 (Narrow: map, filter) — 同 Stage 管線執行"]
-        NP0["Parent P0"] --> NC0["Child P0"]
-        NP1["Parent P1"] --> NC1["Child P1"]
-    end
-    subgraph Wide["寬相依 (Wide: groupByKey) — 網路 Shuffle 並切分 Stage"]
-        WP0["Parent P0"] --> WC0["Child P0"]
-        WP0 --> WC1["Child P1"]
-        WP1["Parent P1"] --> WC0
-        WP1 --> WC1
-    end
-```
+![Spark Narrow Dependencies 與 Wide Dependencies 分區相依比較 (成大講義 P208)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch07-spark-narrow-wide.png)
 
-圖 7.5 - 窄相依一對一對應, 可單機管線執行且單分區遺失只需局部重算; 寬相依多對多交錯, 觸發跨網路 Shuffle 並成為 DAG 切分 Stages 的邊界 (成大講義 P208).
+圖 7.10 - Narrow vs Wide Dependencies: 窄相依一對一單機管線化且重算成本極低; 寬相依多對多交錯觸發網路 Shuffle 並成為 DAG 切分 Stages 的邊界 (成大講義 P208).
 
 | 比較面向 | Narrow Dependencies (窄相依) | Wide Dependencies (寬相依) |
 | --- | --- | --- |
@@ -299,6 +273,10 @@ flowchart LR
 1. **Driver Node** 運行使用者的 `SparkContext`, 由 `DAGScheduler` 依寬相依將 RDD Lineage 切分為 Stages, 再交由 `TaskScheduler` 拆解為 Tasks; Driver 同時向 **HDFS** 查詢區塊位置以爭取 Data Locality.
 2. Driver 向 **YARN ResourceManager** 協商啟動 ApplicationMaster 並申請工作 Containers.
 3. 各工作節點 (**NodeManager**) 在分配到的 Container 內啟動 **Spark Executor**, 負責實際執行 Tasks, 管理記憶體 Cache 並直接與 HDFS 讀寫資料.
+
+![Apache Spark on YARN 執行架構與資料流 (成大講義 P209)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch07-spark-yarn-flow.png)
+
+圖 7.11 - Spark on YARN 端到端執行流: Driver 向 HDFS 查區塊位置並向 YARN RM 申請 Containers, 由各節點 Executor 執行 Tasks 與快取 RDD (成大講義 P209).
 
 ## 6. 銜接下一章: 從有限批次走向無限即時串流
 
