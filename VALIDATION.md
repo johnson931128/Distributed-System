@@ -170,11 +170,12 @@ ZooKeeper 部分驗證的是有限隊列、CAS 與前驅消失的教學交錯；
 | 教材級重構涵蓋範圍 | Chapter 02 補入 Learner 擴展唯讀副本與多數門檻數值算例；Chapter 05–09 全面重構為完整課本敘述（含講義驗證英文原文引言、正反例推演、八組嚴格概念區分、考點深度算例與 24 張內嵌 Mermaid 圖）。 |
 | 頁面存取與表格 | `README.md`、`notes/README.md`、`notes/02`、`notes/05`–`09`、`VALIDATION.md` 全數回傳 HTTP 200，表格與跨章節導覽正常顯示。 |
 | GitHub LaTeX 渲染 | 全數 `<math-renderer>` 元件（Ch02 42 處、Ch05 347 處、Ch06 79 處、Ch07 85 處、Ch08 19 處、Ch09 14 處）皆正常轉譯為 MathJax，0 處 `merror`；初檢捕獲的 Ch09 `$1$–$4\text{ MB}$` 與 Ch06 `($O(K)$)` 行內解析邊界均已修正並推送複驗為 0 處未解析 `$` 或 `**`。 |
-| GitHub Mermaid 渲染 | Chapter 05–09 全數 24 張 Mermaid 圖（Ch05 8 張、Ch06 3 張、Ch07 5 張、Ch08 3 張、Ch09 5 張）皆於 `viewscreen.githubusercontent.com` iframe 內成功生成 SVG（`err=False`）並經截圖目檢。 |
+| GitHub Mermaid 渲染 | 互補流程時序圖（Ch05 2 張、Ch06 1 張、Ch08 1 張）與先前章節 Mermaid 皆於 `viewscreen.githubusercontent.com` iframe 內成功生成 SVG（`err=False`）。 |
+| 講義範例截圖（2026-11-30） | 依使用者指示從 `reference/整包.pdf` P118–P270 裁切 53 張講義範例與架構圖存於 `assets/diagrams/`，以完整 `raw.githubusercontent.com` URL 嵌入 Chapter 05–09 搭配繁體中文推演，推送後以無頭 Chrome 驗證 53/53 圖片均實際載入顯示（`naturalWidth > 0`）。 |
 
 ### 尚未執行的驗收（誠實標註）
 
 | 項目 | 狀態 | 說明 |
 | --- | --- | --- |
-| HackMD 實際 Note 顯示 | `NOT_RUN` | 尚無 HackMD Note URL，需從 GitHub 逐篇 Pull 後再檢查雙平台呈現。 |
+| HackMD 實際 Note 顯示 | `NOT_RUN` | 尚無 HackMD Note URL，需從 GitHub 逐篇 Pull 後再檢查雙平台呈現（所有圖片均已採用完整 raw URL）。 |
 | 真實叢集 / 節點部署測試 | `NOT_RUN` | 算例程式僅驗證有限數學與流程案例，未部署真實 HBase、HDFS、Spark、Kafka 或區塊鏈節點。 |
