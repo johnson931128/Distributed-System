@@ -12,6 +12,10 @@
 - **空間與匿名解耦**: 發布者 (Publishers / Producers) 只管把事件寫進指定主題, 完全不需要知道下游有多少訂閱者 (Subscribers / Consumers) 或它們的位址.
 - **時間解耦與流量削峰 (Buffering)**: 當突發流量 (例如雙十一搶購) 短時間遠超消費者的消化能力時, Broker 將事件持久化暫存起來作為緩衝; 即使下游消費者當機十分鐘, 重啟後依然可以從中斷的位置繼續補讀, 不會遺失任何事件.
 
+![Publish-Subscribe 事件代理中介架構 (成大講義 P216)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch08-pubsub-overview.png)
+
+圖 8.1 - Publish-Subscribe 架構: 透過中介 Event Service 實現生產者與消費者的匿名解耦與流量削峰緩衝 (成大講義 P216).
+
 ## 2. Apache Kafka 架構與理論橋樑: 單分區全序與因果性
 
 **Apache Kafka** (Kreps et al., 2011) 是現代分散式串流架構的事實標準. 它本質上是一個分散式, 可水平切分且持久容錯的 **追加式提交日誌 (Distributed Append-Only Commit Log)** (P217–P219).
@@ -19,6 +23,10 @@
 - **Brokers**: 組成 Kafka 叢集的伺服器節點, 負責將收到的事件順序持久化到磁碟並對外提供讀寫服務.
 - **Topics 與 Partitions**: 邏輯上同類型的事件流歸為一個 **Topic** (例如 `user-clicks-topic`). 單台機器扛不住全公司流量, 因此每個 Topic 被水平切成多個 **Partitions** (`P0, P1, P2, P3`), 分散託管在不同 Broker 上作為平行吞吐與擴展的基本單位. 每個 Partition 內部都是一條不可變的順序日誌, 新事件永遠追加在尾端, 並獲得一個單調遞增的整數位置編號 **Offset** (`0, 1, 2, ...`).
 - **Leader-Follower 複寫**: 每個 Partition 配置多份副本 (Replication Factor) 分布於不同 Broker, 其中 1 台擔任 **Leader** 承接讀寫, 其餘 **Followers** 持續同步複製日誌以防單機硬碟損毀.
+
+![Kafka Brokers, Partitions 與 Leader-Follower 副本分布 (成大講義 P218)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch08-kafka-partitions.png)
+
+圖 8.2 - Kafka Topics, Partitions 與副本分布: Partitions 作為水平擴展與平行度單位, 並以 Leader/Replica 保障容錯 (成大講義 P218).
 
 ### 2.1 連結前序理論: Total Order Broadcast 與單分區因果取捨
 
@@ -38,6 +46,10 @@
 
 - **控制面協調**: 傳統 Kafka 依賴 [Chapter 03](03-zookeeper.md) 的 **ZooKeeper** (ZAB 共識) 追蹤哪些 Broker 存活與各 Partition 的 Leader 歸屬; 現代 Kafka 導入內建於 Broker 叢集的 **KRaft (Kafka Raft)** 共識層, 移除對外部 ZooKeeper 叢集的部署依賴.
 - **同步副本集合 (In-Sync Replicas, ISR)**: 針對每個 Partition, Leader 與所有進度緊跟其後 (在時間/落後門檻內持續同步) 的 Followers 構成當前的 **ISR 集合**. 如果某台 Follower 因為網路卡頓或磁碟故障長期跟不上, 控制面會將它暫時移出 ISR, 避免單一台慢機器把整個分區的寫入延遲拖垮; 等它追上日誌後再重新納入 ISR.
+
+![Kafka 叢集透過 ZooKeeper 或 KRaft 進行控制面協調 (成大講義 P221)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch08-kafka-zk-kraft.png)
+
+圖 8.3 - Kafka 叢集協調架構: 由 ZooKeeper 或內建 KRaft 共識層管理 Broker 存活與各 Partition Leader 歸屬 (成大講義 P221).
 
 ### 3.2 Producer 寫入確認層級 (`acks`) 與資料遺失反例
 
@@ -65,36 +77,9 @@ Kafka 用戶端 API 分為非同步寫入與拉取式消費兩套模型 (P223–
 
 對照講義 P224 的具體配置 (Topic 共有 `P0, P1, P2, P3` 4 個 Partitions):
 
-```mermaid
-flowchart LR
-    subgraph Topic["Topic (4 Partitions)"]
-        P0["Partition 0"]
-        P1["Partition 1"]
-        P2["Partition 2"]
-        P3["Partition 3"]
-    end
-    subgraph GA["Consumer Group A (2 Consumers)"]
-        C1["C1 (讀 P0, P1)"]
-        C2["C2 (讀 P2, P3)"]
-    end
-    subgraph GB["Consumer Group B (5 Consumers)"]
-        C3["C3 (讀 P0)"]
-        C4["C4 (讀 P1)"]
-        C5["C5 (讀 P2)"]
-        C6["C6 (讀 P3)"]
-        C7["C7 (閒置 Idle)"]
-    end
-    P0 --> C1
-    P1 --> C1
-    P2 --> C2
-    P3 --> C2
-    P0 --> C3
-    P1 --> C4
-    P2 --> C5
-    P3 --> C6
-```
+![Kafka Consumer Groups A 與 B 對應 4 個 Partitions 的平行消費規則 (成大講義 P224)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch08-kafka-consumer-groups.png)
 
-圖 8.1 - Kafka Consumer Groups 平行讀取與分區獨佔規則: Group A 由 2 位消費者各分擔 2 個分區; Group B 超過 4 位消費者時, 多出的第 5 位 `C7` 必須閒置; 不同群組之間彼此獨立消費完整資料 (成大講義 P224).
+圖 8.4 - Consumer Groups 分區獨佔規則: Group A (2 位消費者) 各分擔 2 個分區, Group B (4 位消費者) 1 對 1 達最大平行度; 若同組再增加第 5 位消費者則必閒置 (成大講義 P224).
 
 這套設計一舉滿足兩種截然不同的訊息模式:
 - **群組內負載均衡 (Point-to-Point Queue)**: Group A 內 `C1` 讀 `P0, P1`, `C2` 讀 `P2, P3`, 兩台機器合力平分工作量; 若將群組擴充到 4 台 (像 Group B 的 `C3` – `C6`) 就達到 1 對 1 最大平行度; 若硬加入第 5 台 (`C7`), 因為無法讓兩台同時讀同一個 Partition, `C7` 只能閒置待命 (直到某台崩潰觸發 Rebalance 才接手!).
@@ -131,22 +116,9 @@ flowchart LR
 3. 核心 **徹底繞過 User Space (JVM)**! 搭配現代支援 **Scatter-Gather DMA** 的網卡, 核心甚至不需要把資料搬進 Socket Buffer, 只需把輕量級的 **記憶體描述子 (Descriptor: 指向 Page Cache 的起點位址與長度)** 放進 Socket Buffer.
 4. 網卡的 DMA 引擎依描述子直接透過 **Direct DMA** 從 **Kernel Page Cache 讀取資料送上網路**, 最後返回使用者空間 (第 2 次上下文切換: Kernel -> User).
 
-```mermaid
-flowchart TB
-    subgraph Trad["傳統 read() + write()：4 次拷貝 (含 2 次 CPU 拷貝), 4 次上下文切換"]
-        T1["Disk"] -->|"DMA Copy 1"| T2["Kernel (Page Cache)"]
-        T2 -->|"CPU Copy 1 (進使用者空間)"| T3["User Space (JVM)"]
-        T3 -->|"CPU Copy 2 (回核心空間)"| T4["Socket Buffer"]
-        T4 -->|"DMA Copy 2"| T5["Network NIC"]
-    end
-    subgraph Zero["Kafka Zero-Copy (sendfile)：0 次 CPU 拷貝, 2 次上下文切換"]
-        Z1["Disk"] -->|"DMA (快取命中則 0 次)"| Z2["Kernel (Page Cache)"]
-        Z2 -->|"僅傳 Descriptor (位址與長度)"| Z3["Socket Buffer (Desc)"]
-        Z3 -->|"Direct DMA 直送資料"| Z4["Network NIC"]
-    end
-```
+![傳統 Read/Write 與 Kafka sendfile() Zero-Copy 傳輸路徑對照 (成大講義 P230)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch08-kafka-sendfile-zerocopy.png)
 
-圖 8.2 - 傳統路徑資料來回穿越 User Space 浪費兩次 CPU 拷貝; Linux `sendfile()` 搭配 Scatter-Gather DMA 讓資料繞過 JVM 直接從 Page Cache 送往網卡, 最大化網卡頻寬利用率 (成大講義 P230).
+圖 8.5 - 傳統 Read/Write 經過 User Space (JVM) 造成兩次多餘 CPU 拷貝; Kafka `sendfile()` Zero-Copy 繞過 JVM, 由核心透過 Direct DMA 從 Page Cache 直送網卡 (成大講義 P230).
 
 | 效能指標 (單次日誌段傳輸) | 傳統 `read()` + `write()` | Kafka Zero-Copy (`sendfile()`) |
 | --- | --- | --- |
@@ -179,12 +151,20 @@ flowchart TB
 2. 呼叫 `groupByKey().count()` 將原始事件流聚合為 `KTable`, 持續維護每位使用者的最新累計點擊次數.
 3. `StreamsBuilder` 將這段程式碼編譯為運行時 DAG: `Source Processor (讀取 user-clicks)` ->`Stream Processor (Groupby & Count)` ->`Sink Processor (寫出結果)`.
 
+![Kafka Streams DSL 使用者點擊追蹤管線: KStream 轉 KTable (成大講義 P234)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch08-kafka-streams-dsl.png)
+
+圖 8.6 - Kafka Streams 高階 DSL 資料流: 原始點擊事件以 `KStream` 讀入, 經 `groupByKey().count()` 聚合為有狀態的 `KTable` (成大講義 P234).
+
 ### 5.3 Local State Store 與 Changelog Topic 狀態還原完整流程
 
 如果每來一筆點擊事件都要透過網路查詢遠端資料庫來"讀舊值 + 1 再寫回", 毫秒級串流吞吐量立刻毀於網路往返延遲. 為了同時兼顧 **本機微秒級低延遲** 與 **當機無損復原**, Kafka Streams 採用 **Local State Store + Changelog Topic** 雙層設計 (P227, P235):
 
 - **本地狀態儲存 (Local State Store)**: 每個 Stream Processor 在同機嵌入一個 **RocksDB** (採 [Chapter 06](06-leveldb-hbase.md) 的 LSM-Tree 引擎!) 或記憶體結構, 讀寫計數全在本機瞬間完成.
 - **變更日誌主題 (Changelog Topic)**: 每次更新 Local State Store 時, Kafka Streams 同步把這筆狀態變更寫入 Kafka 叢集中對應的專屬 **Changelog Topic** (設定為 **Log-Compacted**, Kafka 背景會針對同一個 Key 壓縮清除過時舊值, 永久保留每個 Key 的最新狀態, 避免歷史無限膨脹!).
+
+![Kafka Streams 執行拓撲 DAG, Local State Store 與 Changelog Topic (成大講義 P235)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch08-kafka-streams-topology.png)
+
+圖 8.7 - 可執行 Processor Topology 與狀態容錯架構: Stream Processor 讀寫本地 RocksDB State Store, 並同步備份至 Changelog Topic 供故障還原 (成大講義 P235).
 
 用一組具體數值完整走過"正常累積 -> 節點當機 -> Rebalance -> Changelog 重播還原 -> 續跑"的每一步驟:
 
@@ -219,7 +199,7 @@ sequenceDiagram
     IN->>W2: 從已提交 Offset = 4 續讀新事件 (u1) → {u1: 4, u2: 1}
 ```
 
-圖 8.3 - Kafka Streams 故障復原完整時序: 當 Worker 1 崩潰遺失本地 RocksDB 時, 接手的 Worker 2 透過重播壓縮型 Changelog Topic 重建本地狀態, 再從最後提交的輸入 Offset 接續處理 (成大講義 P227, P235).
+圖 8.8 - Kafka Streams 故障復原完整時序: 當 Worker 1 崩潰遺失本地 RocksDB 時, 接手的 Worker 2 透過重播壓縮型 Changelog Topic 重建本地狀態, 再從最後提交的輸入 Offset 接續處理 (成大講義 P227, P235).
 
 實務部署還可以再加兩層強化: 若狀態表非常龐大 (數十 GB), 從頭重播 Changelog 可能需要數分鐘, 此時可設定 **Standby Replicas**, 讓備援節點平時就默默尾隨消費 Changelog Topic 維持熱備份的 RocksDB, 一旦主節點當機幾乎秒級接管; 若業務要求嚴格不重算不漏算 (Exactly-Once Semantics, EOS), Kafka Streams 則啟動 Kafka 交易, 將"寫出 Sink 結果, 寫入 Changelog 與提交輸入 Offset"綁成單一原子操作, 徹底杜絕崩潰發生在寫完 Changelog 與提交 Offset 之間的重複計數問題.
 
