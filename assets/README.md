@@ -1,7 +1,17 @@
 # 圖表資產
 
-目前技術圖直接寫在各章的 Mermaid 區塊，附上假設與文字解釋，方便 GitHub 與 HackMD 編修。未重製課程整頁或原文書圖片。
+本目錄統一存放各章節使用的公開圖片 (`assets/diagrams/*.png`). Markdown 圖片一律使用完整 GitHub Raw URL (`https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/檔名.png`), 以同時支援 GitHub 與 HackMD 顯示; 必須先推送到 GitHub 再驗證實際外部圖片載入.
 
-所有公開圖片統一放在本目錄。Markdown 圖片使用 `https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/檔名` 完整 URL，不使用相對圖片路徑。先提交到 GitHub，再驗證外部顯示；只有本機 commit 不算完成。SVG 顯示異常時提供 PNG 備援。
+## 來源與整理紀錄
 
-每張圖須記錄來源、作者、授權與必要署名；自製圖註明自製及技術依據。關鍵說明保留文字版本。
+- **原始來源**: National Cheng Kung University (CSIE), Prof. Hung-Chang Hsiao, *Distributed Systems* (Fall 2026) 課程投影片 (`reference/整包.pdf`).
+- **用途與整理方式**: 依 Repository 擁有者指示, 針對課程講義中具核心教學價值的架構圖, 時間軸與演算法範例圖進行裁切 (移除投影片標題列與頁尾並去白邊), 與正文中的繁體中文推演, 正反例分析及互補 Mermaid 時序圖搭配呈現; 圖片不取代文字說明.
+
+| 章節 | 檔案前綴 | 數量 | 對應講義頁碼 |
+| --- | --- | --- | --- |
+| Chapter 04 | `diagrams/ch04-can-node-join.png` | 1 | P106 |
+| Chapter 05 | `diagrams/ch05-*.png` | 13 | P121, P126–P128, P130–P132, P134, P138, P149–P151, P153 |
+| Chapter 06 | `diagrams/ch06-*.png` | 9 | P162–P163, P166, P170–P173, P177, P180 |
+| Chapter 07 | `diagrams/ch07-*.png` | 11 | P188–P189, P192, P195–P197, P200–P201, P207–P209 |
+| Chapter 08 | `diagrams/ch08-*.png` | 7 | P216, P218, P221, P224, P230, P234–P235 |
+| Chapter 09 | `diagrams/ch09-*.png` | 13 | P242, P245, P248, P252, P254, P256–P260, P264–P266 |

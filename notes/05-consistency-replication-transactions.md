@@ -8,6 +8,10 @@
 
 為了讓開發者不必手動撰寫繁瑣的非同步 `send` 與 `receive` 封包交換邏輯, 系統可以提供 **分散式共享記憶體 (Distributed Shared Memory, DSM)** 的抽象層 (P121–P122). 在 DSM 視角下, 所有程序好像共享同一塊虛擬位址空間, 只需要呼叫 `Read` 與 `Write` 就能交換資料; 實際上底層仍將資料切出多份副本 (`Replica1`, `Replica2`, `Replica3`) 散布於各節點, 並在背景透過網路訊息同步.
 
+![Distributed Shared Memory 抽象與多副本架構 (成大講義 P121)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch05-dsm-abstraction.png)
+
+圖 5.1 - 分散式共享記憶體 (DSM) 透過 Read/Write 介面隱藏底層訊息傳遞, 實際資料以多份副本保存於各節點 (成大講義 P121).
+
 這層抽象帶來單一位址空間的直覺與較高的程式可攜性, 但沒有消除分散式環境的根本難題: 底層通訊依然依賴訊息傳遞, 效能往往受限於隱性的網路同步開銷; 更重要的是, 開發者必須徹底理解底層所承諾的 **一致性模型 (Consistency Model)**, 否則在多副本並行存取下會寫出看似合理卻隱含資料錯誤的程式.
 
 ### 1.2 交錯爆炸與 Consistency Model 的誕生
@@ -51,6 +55,10 @@ $$
 > Any read to location x must return the value of the most recent write to x, measured by absolute global time.
 
 在絕對全域物理時間下, 只要任何一次對 $x$ 的寫入完成, 世界上所有節點在下一瞬間對 $x$ 發出的讀取都必須立刻看到新值. 假設初始值 $x = 0$, $P_1$ 執行 `W(x, 4)` 完成後, $P_2$ 才開始讀取: 若 $P_2$ 讀到 `R(x, 4)` 則合法; 若 $P_2$ 讀到舊值 `R(x, 0)`, 即使只晚了幾毫秒, 仍直接違反嚴格一致性.
+
+![Strict Consistency 合法與非法執行及程式視角 (成大講義 P126)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch05-strict-consistency.png)
+
+圖 5.2 - Strict Consistency 正反例: 在絕對時間下 `W(x, 4)` 完成後, 任何後續讀取若回傳舊值 `0` 即違法 (成大講義 P126).
 
 這裡必須嚴格區分 **Strict Consistency** 與 **線性一致性 (Linearizability)** 的理論邊界. 講義 P126 將兩者並列作為光譜頂端, 但在嚴謹的分散式系統理論中, Strict Consistency 假設全系統存在零誤差的絕對全域時鐘與零傳播延遲, 這在受光速與非同步網路限制的真實世界無法完全達成. Herlihy 與 Wing (1990) 提出的 **Linearizability** 則為可實作的最強單物件一致性: 每個操作不再視為零耗時的點, 而是從呼叫 (Invocation) 到回覆 (Response) 的一段時間區間; 系統只要求每個操作看起來像在該區間內的某個"線性化點 (Linearization Point)"原子生效, 且若操作 $A$ 的回覆在真實時間上早於操作 $B$ 的呼叫 (兩者不重疊), 則全域順序中 $A$ 必須排在 $B$ 之前.
 
@@ -105,21 +113,9 @@ P4:          R(x, 2) -> R(x, 1)
 
 這組經典反例即使只有一個寫入來自 $P_1$, 一個寫入來自 $P_2$ (各自都不違反單一程序順序), 依然 **違反 Sequential Consistency**! 因為 $P_3$ 的讀取序列要求全域中 $W(x, 1)$ 排在 $W(x, 2)$ 之前, 但 $P_4$ 的讀取序列要求全域中 $W(x, 2)$ 排在 $W(x, 1)$ 之前. 兩位觀察者無法對"同一條全域序列"達成共識. 反過來說, 如果去掉 $P_4$ (或者 $P_4$ 也讀到 `1 -> 2`), 全體同意 $W(x, 1) \to W(x, 2)$ 時便是合法執行.
 
-```mermaid
-flowchart LR
-    subgraph Valid["合法：全體同意 W(x,1) → W(x,2)"]
-        V1["P1: W(x,1)"] --> V3["P3: R(x,1) → R(x,2)"]
-        V2["P2: W(x,2)"] --> V3
-    end
-    subgraph Invalid["非法：P3 與 P4 無法同意同一條全域序列"]
-        I1["P1: W(x,1)"] --> I3["P3: R(x,1) → R(x,2)"]
-        I2["P2: W(x,2)"] --> I3
-        I1 --> I4["P4: R(x,2) → R(x,1)"]
-        I2 --> I4
-    end
-```
+![Sequential Consistency 合法與非法執行及程式視角 (成大講義 P127)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch05-sequential-consistency.png)
 
-圖 5.1 - Sequential Consistency 不要求對應真實物理時間, 但要求所有觀察者看到同一條全域寫入順序; $P_3$ 與 $P_4$ 看到相反順序即形成矛盾 (成大講義 P127).
+圖 5.3 - Sequential Consistency 不要求對應真實物理時間, 但要求所有觀察者同意同一條全域順序; $P_3$ 看到 `1 -> 2` 而 $P_4$ 看到 `2 -> 1` 即矛盾 (成大講義 P127).
 
 **程式開發視角 (講義 P127 原例)**: 初始 $x = 0$, `flag = false`. 若 $P_1$ 執行 `x = 1; flag = true;`, $P_2$ 執行 `while (!flag); print(x);`, 在 Sequential Consistency 下 `print(x)` **保證印出 `1`**. 原因很直接: $P_1$ 的 Program Order 強制 `W(x, 1)` 在全域序列中排在 `W(flag, true)` 之前; 當 $P_2$ 跳出迴圈代表它已經在全域序列上越過了 `W(flag, true)`, 因此隨後的 `print(x)` 必定也越過了 `W(x, 1)`, 絕不可能再讀到初始的 `0`.
 
@@ -127,21 +123,9 @@ flowchart LR
 
 講義 P128 展示了兩種對應不同工作負載的實作策略, 兩者都用 TOB 確保所有副本套用寫入的順序完全一致, 差別在於把同步等待成本放在"寫"還是"讀":
 
-```mermaid
-flowchart TB
-    subgraph S1["策略 1：讀取密集 (Intensive Reads)"]
-        R1["App 發出 Read"] -->|"直接讀本地副本 (即時回傳)"| LR1["Local Replica"]
-        W1["App 發出 Write"] -->|"送進 TOB 等待全域排序並套用"| TOB1["Network (TOB)"]
-        TOB1 --> LR1
-    end
-    subgraph S2["策略 2：寫入密集 (Intensive Writes)"]
-        W2["App 發出 Write"] -->|"送入 TOB 並立即 ACK"| Q2["Pending Write Queue"]
-        R2["App 發出 Read"] -->|"若有未套用寫入則阻塞等待"| Q2
-        Q2 -->|"排空佇列後讀取"| LR2["Local Replica"]
-    end
-```
+![Sequential Consistency 兩種實作策略: Intensive Reads vs Intensive Writes (成大講義 P128)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch05-sequential-impl.png)
 
-圖 5.2 - 實作 Sequential Consistency 的兩種取捨: Intensive Reads 讓本地讀取零等待, 寫入承擔 TOB 延遲; Intensive Writes 讓寫入快速 ACK, 讀取需等本地待處理寫入佇列清空 (成大講義 P128).
+圖 5.4 - 實作 Sequential Consistency 的兩種取捨: Intensive Reads 讓本地讀取零等待, 寫入承擔 TOB 延遲; Intensive Writes 讓寫入快速 ACK, 讀取需等本地待套用寫入佇列清空 (成大講義 P128).
 
 在 **Intensive Reads** 策略中, 讀取直接由本地副本即時回傳, 寫入則必須經由 TOB 排好序並等待本地套用後才回覆呼叫者. 在 **Intensive Writes** 策略中, 寫入送入 TOB 後就立刻回覆 `ACK` 讓應用程式繼續往下跑; 但為了守住同一個程序的 Program Order (不能讓剛寫完 `x = 1` 的程序在下一行讀到舊值 `0`), 一旦該程序發出 `Read`, 記憶體管理員必須先檢查本地是否有尚未從 TOB 交付完畢的待套用寫入佇列, 若有就必須阻塞直到佇列排空才回傳讀取結果.
 
@@ -161,6 +145,10 @@ Sequential Consistency 要求連"完全沒有關聯的兩個寫入"也要全體�
 - **非法執行**: 在同一條因果鏈下, $P_3$ 卻先讀到 `R(x, 7)` 再讀到 `R(x, 2)`. 這相當於在社群媒體上先看到別人的回覆留言, 才看到原始貼文, 破壞了因果順序.
 - **與 Sequential Consistency 的關鍵差別**: 回到剛才反例 2 的情境 — $P_1$ 獨立寫 `W(x, 1)`, $P_2$ 在沒有讀過 `1` 的情況下獨立寫 `W(x, 2)`. 兩筆寫入是 **並行寫入 (Concurrent Writes)**, 彼此沒有因果鏈! 因此 $P_3$ 讀到 `1 -> 2` 而 $P_4$ 讀到 `2 -> 1`, 在 Sequential Consistency 下非法, 在 **Causal Consistency 下卻完全合法**.
 
+![Causal Consistency 因果鏈正反例與程式視角 (成大講義 P130)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch05-causal-consistency.png)
+
+圖 5.5 - Causal Consistency 正反例: 因 `W(x, 7)` 因果相依於 `W(x, 2)`, $P_3$ 絕不能先讀到 `7` 再讀到 `2` (成大講義 P130).
+
 這也正好釐清一組關鍵術語差異: **因果順序 (Causal Order)** 是一種 **偏序 (Partial Order)**, 只鎖定有因果路徑的事件先後, 允許並行事件以不同順序在不同節點呈現; **全序 (Total Order)** 則強制全系統對每對事件 (包含彼此無關的並行事件) 都決定唯一先後.
 
 ### 2.4 PRAM (FIFO) Consistency 與 Slow Memory Consistency
@@ -175,11 +163,19 @@ PRAM 的核心目的是允許每個處理器像管線 (Pipeline) 一樣連續送
 - 若 $P_1$ 寫 `W(x, 1)` 而 $P_2$ 寫 `W(x, 2)`, 觀察者 $P_3$ 看到 `1 -> 2` 且 $P_4$ 看到 `2 -> 1` 完全合法.
 - 但若同一個處理器 $P_1$ 依序寫 `W(x, 1)` 與 `W(x, 2)` (或是寫兩個不同變數 `x = 1; y = 2`), 另一台 $P_2$ 就絕對不能先讀到 `2` 再讀到 `1` (也不能讀到 `y = 2` 之後卻還沒看到 `x = 1`).
 
+![PRAM (FIFO) Consistency 正反例與程式視角 (成大講義 P131)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch05-pram-consistency.png)
+
+圖 5.6 - PRAM (FIFO) Consistency: 不同處理器的寫入可被觀察者看到不同順序, 但同一處理器 $P_1$ 的連續寫入順序絕不可顛倒 (成大講義 P131).
+
 **Slow Memory Consistency** (P132):
 
 > Order is preserved only for writes issued by the same processor directed to the same memory location.
 
 Slow Memory 把最後一條跨變數限制也放開: 即使 $P_1$ 依序寫了 `W(x, 1)` 與 `W(y, 2)`, 因為 `x` 與 `y` 位於不同記憶體位址 (可能落在不同儲存分片), $P_2$ 合法先看到 `R(y, 2)` 卻仍讀到舊值 `R(x, 0)`. 只有當 $P_1$ 對 **同一個位置** 連續寫入 `W(x, 1)` 與 `W(x, 2)` 時, $P_2$ 才不可先讀 `2` 再讀 `1`.
+
+![Slow Memory Consistency 正反例與程式視角 (成大講義 P132)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch05-slow-memory.png)
+
+圖 5.7 - Slow Memory Consistency: 僅對同處理器, 同位址 (`x`) 維持寫入順序, 跨變數 (`x` 與 `y`) 允許不同步抵達 (成大講義 P132).
 
 ### 2.5 五模型光譜總表與跨模型推演例題
 
@@ -200,6 +196,10 @@ P1: W(x, 1)
 P2:          R(x, 1) -> W(y, 1)
 P3:                              R(y, 1) -> R(x, ?)
 ```
+
+![五種一致性模型綜合比較例題 (成大講義 P134)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch05-cross-model-example.png)
+
+圖 5.8 - 跨模型綜合判斷例題: `W(x, 1) -> R(x, 1) -> W(y, 1) -> R(y, 1)` 迫使 Causal 以上模型必回 `1`, 而 PRAM/Slow 允許回 `0` (成大講義 P134).
 
 試問 $P_3$ 最後一步 `R(x, ?)` 可以回傳哪些數值?
 
@@ -235,19 +235,9 @@ P3:                              R(y, 1) -> R(x, ?)
 
 它不保證寫完當下全網立刻一致, 而是透過背景反熵同步 (如 [Chapter 04](04-peer-to-peer-gossip.md) 的 Gossip Anti-Entropy) 讓副本逐步收斂. 因為分區期間允許不同副本同時接受各自的新寫入, 系統必然面臨版本分歧. 這裡必須嚴格區分兩個常被混為一談的步驟: **衝突偵測 (Conflict Detection)** 與 **衝突解決 (Conflict Resolution)**. 使用 [Chapter 01](01-logical-clocks-checkpointing.md) 的 **Vector Clocks** 可以精確比較兩個版本是否為並行寫入 (例如 $[2, 0]$ 與 $[1, 1]$ 互不包含), 這屬於 **偵測**; 偵測出衝突之後, 系統決定要保留時間戳較大者 (**Last-Write-Wins, LWW**, 代價是可能靜默丟棄另一筆更新), 還是把兩個購物車清單取聯集交給應用合併, 這才屬於 **解決**.
 
-```mermaid
-flowchart TD
-    S["Strict / Linearizability (CP: ZooKeeper Writes, etcd, Spanner)"]
-    S --> SQ["Sequential Consistency (CP: ZooKeeper Reads)"]
-    SQ --> CC["Causal Consistency (社群貼文與回覆)"]
-    CC --> PR["PRAM / FIFO Consistency"]
-    PR --> SL["Slow Memory Consistency"]
-    SL --> NO["No Consistency Model"]
-    SQ -.->|"改以鎖點批次同步"| SY["Synchronization-based (Weak / Release)"]
-    CC -.->|"分區時選高可用 AP"| EV["Eventual Consistency (DynamoDB, Cassandra, DNS)"]
-```
+![共享記憶體一致性模型層級圖 (成大講義 P138)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch05-consistency-hierarchy.png)
 
-圖 5.3 - 共享記憶體一致性模型層級與實務分支: 實線由上至下逐步放寬逐筆操作約束, 虛線呈現同步界點與 AP 最終一致性兩條工程路線 (成大講義 P138–P139).
+圖 5.9 - 共享記憶體一致性模型層級: 由最內層 Strict / Linearizability 向外逐層放寬約束, 並旁列鎖點同步型 (Weak/Release) 與 AP 最終一致性 (成大講義 P138).
 
 ## 4. 從單一變數複寫跨入分散式交易: ACID 與深入剖析 Isolation
 
@@ -317,7 +307,7 @@ sequenceDiagram
     Note over DB: 提交後最終狀態：A=400, B=300 (總額 = 700)
 ```
 
-圖 5.4 - 沒有 Isolation 保護時, 並行交易 $T_2$ 會觀測到 $T_1$ 尚未提交的中間狀態, 算出從未合法存在過的總額 $600$ (成大講義 P145).
+圖 5.10 - 沒有 Isolation 保護時, 並行交易 $T_2$ 會觀測到 $T_1$ 尚未提交的中間狀態, 算出從未合法存在過的總額 $600$ (成大講義 P145).
 
 這正是 **Isolation 的目的**: 隱藏尚未提交交易的中間狀態, 讓每一筆交易看起來像獨占資料庫一樣執行. 講義 P145 指出系統有兩種典型手段能讓 $T_2$ 避開 $600$:
 - **等待 (Locking / 2PL)**: $T_1$ 取得 $A$ 與 $B$ 的排他鎖直到提交才釋放; $T_2$ 嘗試讀 $A$ 時被阻塞等待, 待 $T_1$ 提交後 $T_2$ 才讀到完整的 $(A=400, B=300)$, 總額為 $700$.
@@ -354,15 +344,9 @@ sequenceDiagram
 - 交錯步驟: Step 1, $T_1$ 成功鎖住 $A$, 同時 $T_2$ 成功鎖住 $B$. Step 2, $T_1$ 請求鎖 $B$ 發現由 $T_2$ 持有, 開始等待 $T_2$. Step 3, $T_2$ 請求鎖 $A$ 發現由 $T_1$ 持有, 開始等待 $T_1$.
 - 結果: 在 **等待圖 (Wait-For Graph)** 上形成循環等待 $T_1 \to T_2 \to T_1$, 兩者永遠僵持, 系統必須靠死鎖偵測器 (掃描等待圖找環路並挑一位犧牲者中止回滾) 或鎖逾時打破僵局.
 
-```mermaid
-flowchart LR
-    T1["Transaction T1"] -->|"Waits for"| B["Obj B"]
-    B -->|"Held by"| T2["Transaction T2"]
-    T2 -->|"Waits for"| A["Obj A"]
-    A -->|"Held by"| T1
-```
+![2PL 並行轉帳死鎖範例與 Wait-For Graph (成大講義 P149)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch05-2pl-deadlock.png)
 
-圖 5.5 - 2PL 下的循環等待 (Deadlock): $T_1$ 持有 $A$ 等 $B$, $T_2$ 持有 $B$ 等 $A$, 形成封閉環路必須中止其中一方回滾才能解套 (成大講義 P149).
+圖 5.11 - 2PL 並行轉帳死鎖與 Wait-For Graph: $T_1$ 持有 `Obj A` 等待 `Obj B`, $T_2$ 持有 `Obj B` 等待 `Obj A`, 形成循環等待 (成大講義 P149).
 
 ### 5.2 樂觀並行控制: Optimistic Concurrency Control (OCC) 完整運作流程
 
@@ -381,23 +365,9 @@ $$
 
 對應講義 P150 的時間軸情境, 假設資料庫初始為 $A = 500, B = 200, C = 300$. 交易 $T_1$ 在 $T_v$ 開始之前已經完成 Update 提交, 因此 $T_v$ 可以安全讀取 $T_1$ 的結果; 但在 $T_v$ 執行 Working Phase 的過程中, $T_2$ 與 $T_3$ 先後完成驗證與更新提交:
 
-```mermaid
-sequenceDiagram
-    participant T1 as T1 (較早提交)
-    participant T2 as T2 (Working 期間提交)
-    participant T3 as T3 (Working 期間提交)
-    participant Tv as Tv (正在驗證)
-    Note over T1: Working → Validation → Update 完成 (結果對 Tv 安全可見)
-    Note over Tv: Tv 啟動 Working Phase (讀取 T1 後狀態，記錄 RS(Tv))
-    Note over T2: T2 完成 Validation → Update (寫入 WS(T2))
-    Note over T3: T3 完成 Validation → Update (寫入 WS(T3))
-    Note over Tv: Tv 進入 Validation Phase
-    Tv-->>T2: 檢查 RS(Tv) ∩ WS(T2) 是否為空?
-    Tv-->>T3: 檢查 RS(Tv) ∩ WS(T3) 是否為空?
-    Note over Tv: 全空 → 進入 Update Phase 落實修改；非空 → Abort 丟棄工作區
-```
+![OCC 向後驗證時間軸範例 (成大講義 P150)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch05-occ-validation.png)
 
-圖 5.6 - OCC 向後驗證流程: $T_v$ 安全讀取在其啟動前已提交的 $T_1$, 進入驗證階段時主動比對在其工作期間提交的 $T_2$ 與 $T_3$ 是否修改過 $\mathrm{RS}(T_v)$ (成大講義 P150).
+圖 5.12 - OCC 向後驗證時間軸: $T_v$ 安全讀取啟動前已提交的 $T_1$, 進入 Validation Phase 時沿紅虛線主動檢查在其 Working Phase 期間提交的 $T_2$ 與 $T_3$ 是否修改過 $\mathrm{RS}(T_v)$ (成大講義 P150).
 
 用兩組具體數值來驗證這個判斷為何必要:
 
@@ -411,6 +381,10 @@ sequenceDiagram
 在 2PL 下讀取會被寫入鎖卡住, 在 OCC 下高寫入衝突會導致大量白作工重試. **多版本並行控制 (Multi-Version Concurrency Control, MVCC)** 換了一個思路: 與其讓讀寫互相搶同一個儲存格, 不如讓每次寫入都建立一個帶時間戳的新版本, 舊版本先保留不覆寫 (P151).
 
 每筆交易在啟動時獲配一個單調遞增的時間戳 (Timestamp). 講義 P151 給出明確的版本選擇規則: 假設時間順序為 $T_1 < T_2 < T_3 < T_4$, 物件已有三個歷史版本 `Obj V1` (由 $T_1$ 建立), `Obj V2` (由 $T_2$ 建立) 與 `Obj V4` (由 $T_4$ 建立). 當 $T_3$ 發出讀取請求時, 系統完全不需加鎖, 直接忽略所有時間戳大於 $T_3$ 的未來版本 (`Obj V4`), 並從早於 $T_3$ 的已提交版本中挑選 **時間戳最大者** — 即 `Obj V2`. 這樣一來, 寫入者建立新版本不會擋住讀取者, 讀取者看歷史快照也不會擋住寫入者; 代價則是過時的歷史版本會持續累積佔用空間, 系統必須在背景定期執行 **垃圾回收 (Garbage Collection)** 清理不再被任何活躍交易需要的舊版本.
+
+![MVCC 時間戳排序與歷史版本選取範例 (成大講義 P151)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch05-mvcc-timeline.png)
+
+圖 5.13 - MVCC 讀取規則: $T_3$ 忽略較晚的 `Obj V4`, 直接選取早於自身時間戳的最大已提交版本 `Obj V2` (成大講義 P151).
 
 ### 5.4 三大並行控制協定比較
 
@@ -442,25 +416,9 @@ sequenceDiagram
    - **全體皆投 `Yes`**: Coordinator 先將全域 `Commit` 決定持久化寫入自己的日誌, 再向所有參與者發送 `doCommit`. 各參與者套用最終更新, 清理交易資源並回傳 `ACK`.
    - **任一人投 `No` 或逾時未回**: Coordinator 記錄 `Abort` 決定並向所有投過 `Yes` 的參與者廣播 `doAbort`, 各參與者執行本地 Rollback 並回傳 `ACK`.
 
-```mermaid
-sequenceDiagram
-    participant C as Coordinator
-    participant X as Server X (Acc A)
-    participant Y as Server Y (Acc B)
-    C->>X: Phase 1: canCommit? (T1)
-    C->>Y: Phase 1: canCommit? (T1)
-    Note over X,Y: 本地檢查 (2PL 確認鎖 / OCC 驗證 / MVCC 檢查) + 持久化日誌
-    X-->>C: Yes
-    Y-->>C: Yes
-    Note over C: 收集全體 Yes → 持久化 Commit 決定
-    C->>X: Phase 2: doCommit (T1)
-    C->>Y: Phase 2: doCommit (T1)
-    Note over X,Y: 正式提交生效 (2PL 放鎖 / OCC Update / MVCC 標記可見)
-    X-->>C: ACK
-    Y-->>C: ACK
-```
+![Two-Phase Commit (2PC) 兩階段訊息交換圖 (成大講義 P153)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch05-2pc-protocol.png)
 
-圖 5.7 - 2PC 正常提交路徑: Phase 1 收集所有參與者的持久準備承諾, Phase 2 下達全域決定; 並行控制協定精準嵌入在兩階段的本地動作內 (成大講義 P153–P154).
+圖 5.14 - 2PC 正常提交訊息流: Coordinator 於 Phase 1 送出 `canCommit?` 收集全體 `Yes`, 再於 Phase 2 廣播 `doCommit` 並收回 `ACK` (成大講義 P153).
 
 **故障與阻塞限制 (Blocking Problem)**: 檢視兩種截然不同的當機時機:
 - **參與者在投 `Yes` 之前當機**: Coordinator 收不到回覆逾時, 可以安全決定 `Abort`, 通知其他存活參與者回滾, 系統不阻塞.
@@ -496,7 +454,7 @@ sequenceDiagram
     Note over X,Y: 雙邊直接丟棄本地暫存工作區，真實資料毫髮無傷
 ```
 
-圖 5.8 - 2PC + OCC 衝突中止路徑: 即使 Server Y 驗證通過, 只要 Server X 在 Phase 1 的 OCC Validation 偵測到讀寫衝突並投 `No`, Coordinator 立即廣播 `doAbort` 讓雙方丟棄私有工作區 (成大講義 P150, P153–P154).
+圖 5.15 - 2PC + OCC 衝突中止路徑: 即使 Server Y 驗證通過, 只要 Server X 在 Phase 1 的 OCC Validation 偵測到讀寫衝突並投 `No`, Coordinator 立即廣播 `doAbort` 讓雙方丟棄私有工作區 (成大講義 P150, P153–P154).
 
 #### 組合二: 2PC + Locks (2PL)
 
