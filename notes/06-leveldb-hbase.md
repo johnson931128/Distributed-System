@@ -44,16 +44,9 @@ $$
 3. **達上限凍結 (Immutable MemTable)**: 當 Active MemTable 的容量達到設定上限 $M$ 時, 系統將它瞬間切換為唯讀的 **Immutable MemTable**, 同時立即配置一塊全新的空白 Active MemTable 繼續承接前景新寫入, 不中斷服務.
 4. **背景順序刷寫 (Sequential Flush)**: 背景執行緒將整份已排好序的 Immutable MemTable 連續寫入磁碟, 產生一個 **不可變 (Immutable)** 且內部有序的 **排序字串表 (Sorted String Table, SSTable)**, 歸類至 **Level 0 (L0)**. 刷寫完成後, 對應那段舊 WAL 便可安全刪除.
 
-```mermaid
-flowchart LR
-    W["寫入請求 (Key, Value)"] -->|"1. O_APPEND 順序追加"| WAL["WAL (Disk, Append-Only)"]
-    W -->|"2. 記憶體有序插入"| AM["Active MemTable (RAM, Skip List)"]
-    AM -->|"3. 達容量 M 凍結"| IM["Immutable MemTable (RAM, 唯讀)"]
-    IM -->|"4. 背景批次順序 Flush"| L0["L0 SSTables (Disk, 鍵區間重疊)"]
-    L0 -->|"5. 背景 Compaction 歸併"| L1["L1+ SSTables (Disk, 鍵區間不重疊)"]
-```
+![LSM-Tree 寫入路徑視覺化: RAM 與 Disk 分工 (成大講義 P162)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch06-lsm-write-path.png)
 
-圖 6.1 - LSM-Tree 寫入路徑: 前景請求只觸碰順序 WAL 與記憶體 MemTable, 將原本分散的 $1{,}000$ 筆小更新集中批次順序刷寫為不可變的 SSTable (成大講義 P161–P162).
+圖 6.1 - LSM-Tree 寫入路徑: 前景請求依序寫入 `O_APPEND` WAL 與記憶體 Active MemTable, 達上限 $M$ 凍結為 Immutable 後背景順序刷寫至 L0 SSTables (成大講義 P162).
 
 回到剛才 $1{,}000$ 筆 $100\text{ bytes}$ 更新的例子: 在 LSM-Tree 中, 這 $1{,}000$ 筆更新先順序寫入 WAL, 再於記憶體排好序後整批順序寫成一小塊連續的 SSTable 區塊, 徹底消除了 B+ Tree 的 $1{,}000$ 次隨機葉節點覆寫與單次更新 $40\times$ 頁面放大.
 
@@ -86,6 +79,10 @@ L2: Head ---------> 20 --------------> 50 ---------> 70 ----------> NIL
 L1: Head -> 10 ---> 20 ---> 30 ------> 50 ---------> 70 ---> 90 --> NIL
 ```
 
+![Skip List 三層快車道範例 (成大講義 P166)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch06-skiplist.png)
+
+圖 6.2 - Skip List 三層機率式快車道 (`10..90`), 讓有序鏈結串列的搜尋從 $O(N)$ 降至期望 $O(\log N)$ (成大講義 P166).
+
 追蹤搜尋目標鍵 `30` 的過程: 從最高層 `L3` 的 `Head` 出發, 看見下一格是 `50 > 30`, 於是往下掉一層到 `L2`; 在 `L2` 往前跳到 `20 < 30`, 再看下一格 `50 > 30`, 於是掉到 `L1`; 在 `L1` 往右一步即命中 `30`! 不必從頭掃過 `10`, `20` 等所有中間節點.
 
 選擇 Skip List 的更深層理由是 **無鎖並行 (Lock-Free Concurrency)** (P167). 平衡二元樹每次插入都可能引發跨越多個祖先節點的全域樹旋轉 (Tree Rotation), 在多執行緒環境下必須鎖住一大塊子樹甚至整棵樹; 相對地, Skip List 插入新節點只需修改緊鄰前驅的局部指標, 不牽動全域結構, 因此能直接利用 CPU 提供的硬體原子指令 **Compare-And-Swap (`CAS`)**:
@@ -111,24 +108,9 @@ LSM-Tree 把寫入變成了極致的順序追加, 但代價是同一份資料的
 5. 只有當兩階段過濾都通過時, 才發起昂貴的 **Disk I/O** 讀取目標 SSTable 的 Data Block.
 6. 若該檔內仍無此鍵, 繼續沿 **L0 所有剩餘重疊檔案 -> L1 -> L2...** 級聯搜尋 (Cascade Search).
 
-```mermaid
-flowchart TD
-    R["Read(key)"] --> M1{"1. Active MemTable (RAM)"}
-    M1 -->|"命中"| HIT["回傳最新值或 Tombstone"]
-    M1 -->|"未命中"| M2{"2. Immutable MemTable (RAM)"}
-    M2 -->|"命中"| HIT
-    M2 -->|"未命中"| BC{"3. Block Cache LRU (RAM)"}
-    BC -->|"命中"| HIT
-    BC -->|"未命中"| MAN{"4a. MANIFEST 區間檢查: key ∈ [Min, Max]?"}
-    MAN -->|"否"| SKIP["直接跳過此 SSTable (0 Disk I/O)"]
-    MAN -->|"是"| BF{"4b. Bloom Filter 檢查 (RAM)"}
-    BF -->|"回傳 0 (Negative)"| SKIP
-    BF -->|"回傳 1 (Positive)"| IO["5. 發起 Disk I/O 讀取 SSTable Data Block"]
-    IO -->|"命中"| HIT
-    IO -->|"偽陽性未命中"| NEXT["6. 級聯搜尋下一個 SSTable 或更深層"]
-```
+![LSM-Tree 六步驟讀取路徑視覺化 (成大講義 P163)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch06-lsm-read-path.png)
 
-圖 6.2 - LSM-Tree 完整讀取路徑: 先查記憶體與快取, 進磁碟前透過常駐 RAM 的 MANIFEST 範圍檢查與 Bloom Filter 雙重過濾擋掉絕大多數無效 Disk I/O (成大講義 P163, P168).
+圖 6.3 - LSM-Tree 讀取路徑: 依序檢查 Active/Immutable MemTable, LRU Block Cache 與 RAM 中的 Bloom Filter, 通過檢查才對 L0/L1 SSTables 發起 Disk I/O (成大講義 P163).
 
 為什麼單靠 **MANIFEST** 還不夠? MANIFEST (在 LevelDB 中維護整個資料庫檔案目錄, 並快取於 RAM) 記錄了每個 SSTable 的 File ID, 所屬 Level 以及關鍵的 **`[Min Key, Max Key]` 邊界** (P168). 在 L1 及更深層, 經過壓縮切分的同層檔案彼此區間不重疊, 透過 `[Min Key, Max Key]` 每層最多只會定位到 1 個候選檔案; **然而 L0 的檔案直接來自不同時間點的 MemTable Flush, 鍵值範圍高度重疊!** 假設 L0 有 $K = 8$ 個 SSTable, 範圍全都橫跨 `[A..Z]`, 當應用程式查詢一個根本不存在的鍵 `"Bob"` 時, `"Bob"` 會同時通過全部 8 個 L0 檔案的 MANIFEST 區間檢查, 迫使系統發起 $O(K)$ 次昂貴的磁碟讀取, 這就是講義 P169 所稱的 **讀取危機 (The Read Crisis)** ($O(K)$ Cascade).
 
@@ -151,11 +133,19 @@ Bits : [0] [1] [0] [1] [1] [0] [0] [1]
          Alice    other Alice     Alice
 ```
 
+![Bloom Filter 插入 Alice 設定位元 1, 4, 7 (成大講義 P170)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch06-bloom-insert.png)
+
+圖 6.4 - Bloom Filter 插入過程: 將 `"Alice"` 經 $h_1, h_2, h_3$ 映射至索引 `1, 4, 7` 並設為 `1` (成大講義 P170).
+
 現在分別查詢三個不同的鍵, 觀察三種結果:
 
 1. **查詢已存在的 `"Alice"` (True Positive)**: 計算得索引 `1, 4, 7`, 檢查 `B[1]=1, B[4]=1, B[7]=1` 全為 `1` -> 過濾器回傳 `1` (可能存在) -> 發起 Disk I/O 進磁碟順利讀回 `"Alice"`.
 2. **查詢不存在的 `"Charlie"` (True Negative)**: 假設其雜湊為索引 `1, 2, 7`, 檢查發現 `B[2] == 0`! 只要有 **任何一個位元是 `0`**, 過濾器回傳 `0` -> **直接斷定 `"Charlie"` 絕對不在這個 SSTable, 立刻跳過 Disk I/O!**
 3. **查詢未曾插入的 `"Bob"` (False Positive — 講義 P171 原例)**: `"Bob"` 從未寫入此 SSTable, 但它的三個雜湊位置碰巧也算出 `1, 4, 7`, 而這三個格子早已被 `"Alice"` 或其他鍵設成了 `1`! 過濾器檢查全為 `1` 便回傳 `1` (誤判存在). 系統因此對這個 SSTable 多做了一次 Disk I/O, 打開檔案比對真實鍵名後確認沒有 `"Bob"`, 最終仍回傳正確結果"找不到".
+
+![Bloom Filter 查詢未插入鍵 Bob 發生偽陽性 (成大講義 P171)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch06-bloom-false-positive.png)
+
+圖 6.5 - Bloom Filter 偽陽性成因: 未插入的 `"Bob"` 雜湊後恰好撞上已被其他鍵設為 `1` 的位元 `1, 4, 7`, 導致多一次無效 Disk I/O, 但絕不發生偽陰性 (成大講義 P171).
 
 講義 P171 將 Bloom Filter 的根本保證濃縮成一句鐵律:
 
@@ -197,6 +187,10 @@ $$
 
 講義 P172 展示了從 L0 合併至 L1 的效果: L0 原先有三個鍵區間彼此重疊的檔案 `[10..50]`, `[40..90]` 與 `[80..120]`. Compaction 將這 $K = 3$ 個已排序檔案做 **多路歸併排序 (K-Way Merge-Sort)**, 一路去除被覆蓋的舊版本與可回收的 Tombstone, 並切分輸出為 L1 三個 **區間完全互不重疊** 的新 SSTable: `[10..39]`, `[40..79]` 與 `[80..120]`. 從 L1 開始, 任何單鍵查詢在該層透過 MANIFEST 範圍檢查最多只需檢查一個檔案.
 
+![Compaction 將 L0 重疊區間歸併為 L1 不重疊區間 (成大講義 P172)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch06-compaction.png)
+
+圖 6.6 - Compaction 壓縮合併: 將 L0 重疊的 `[10..50]`, `[40..90]`, `[80..120]` 透過 K-Way Merge 整理成 L1 互不重疊的區間 (成大講義 P172).
+
 實作 K-Way Merge 面臨一個經典記憶體難題: 每個 SSTable 檔案都可能高達數十 MB, 記憶體根本裝不下全部 $K$ 個檔案, 要如何快速挑出當前全域最小鍵? (P173).
 
 系統為每個輸入檔只配置一塊小型讀取緩衝區 (Stream Buffer), 並維護一個大小等於輸入檔數量 $K$ 的 **最小堆積 (Min-Heap)**, 堆中只存放每個緩衝區當下的頭端元素. 以講義 P173 的具體輸入追蹤前幾步:
@@ -206,6 +200,10 @@ $$
 - Step 1: `Pop Min` 彈出全域最小值 `10` 寫入輸出檔案, 隨即從 Buffer 2 補進下一個元素 `45`, 堆調整為 `{15, 25, 45}`.
 - Step 2: `Pop Min` 彈出 `15` 寫入輸出, 從 Buffer 1 補進 `40`, 堆調整為 `{25, 40, 45}`.
 - Step 3–6: 依序彈出 `25` (補 `30`), `30`, `40`, `45`, 最終順序輸出完整有序序列 `[10, 15, 25, 30, 40, 45]`.
+
+![Compaction K-Way Merge 使用 Min-Heap 合併三個有序緩衝區 (成大講義 P173)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch06-kway-minheap.png)
+
+圖 6.7 - Min-Heap 驅動的 K-Way Merge: 僅在 RAM 維護各輸入檔頭端並以 $O(\log K)$ 彈出全域最小鍵 `10` 再補進 `45` (成大講義 P173).
 
 原本每輸出一個元素都要線性比較全部 $K$ 個緩衝區頭端, 耗時 $O(K)$, 引入 Min-Heap 後降至 $O(\log K)$, 且記憶體佔用僅與 $K$ 成正比, 與檔案總容量無關.
 
@@ -264,6 +262,10 @@ $$
 
 這裡藏著一個極為關鍵的 **架構邊界 (Architecture Boundary, P178)**: **`.META.` 只追蹤 Region 層級的邊界與 RegionServer IP, 絕對不追蹤單機內部個別 HFile (SSTable) 的鍵範圍!** 原因很實際: 每台 RegionServer 隨時都在執行 MemStore Flush 與背景 Compaction, 每秒都在建立與刪除大量 HFile. 如果每產生或合併一個 HFile 都要回頭更新集中式的 `.META.` 表, 全叢集就會被中繼資料更新流量直接癱瘓. 個別 HFile 的鍵範圍與過濾只屬於該 RegionServer 本地 LSM 引擎的職責, 完全不暴露給 `.META.`.
 
+![HBase 透過 ZooKeeper 與 .META. 定位目標 RegionServer (成大講義 P177)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch06-hbase-meta-routing.png)
+
+圖 6.8 - HBase 階層式路由: Client 先向 ZooKeeper 取得 `.META.` 位址, 再查 `.META.` 鎖定目標 RegionServer 後直接讀寫 (成大講義 P177).
+
 #### 用戶端 `.META.` 快取 (`.META.` Cache) 的完整運作與失效恢復
 
 下一個自然的問題是: 如果全公司一萬個用戶端每次讀寫之前都要先問 ZooKeeper, 再問 `.META.`, 那 ZooKeeper 與 `.META.` 豈不立刻變成整個叢集的單點瓶頸?
@@ -300,7 +302,7 @@ sequenceDiagram
     RS2-->>C: 成功回應
 ```
 
-圖 6.3 - HBase `.META.` 路由與用戶端快取完整生命週期: 冷啟動查一次, 穩態全面直連, 遇搬遷或故障才被動觸發 Stale Cache Recovery 重新查詢 (成大講義 P177, P179).
+圖 6.9 - HBase `.META.` 快取失效恢復 (Stale Cache Recovery) 時序: 冷啟動查一次, 穩態全面直連, 遇搬遷或故障才被動觸發 Stale Cache Recovery 重新查詢 (成大講義 P177, P179).
 
 ### 5.4 HMaster 協調與 HBase 的一致性邊界
 
@@ -309,6 +311,10 @@ sequenceDiagram
 - **透過 ZooKeeper 防止腦裂與偵測故障**: **HMaster** 負責 Region 分配, 負載平衡與故障接管, 但完全不轉發資料讀寫流量. 叢集部署多台備援 HMaster, 透過 [Chapter 03](03-zookeeper.md) 的 ZooKeeper (ZAB 共識) 選出唯一 Active HMaster 防止腦裂; 每台 RegionServer 則在 ZooKeeper 上建立 **Ephemeral Node** 維持心跳. 一旦某台 RegionServer 當機且 Session 到期, 其暫存節點自動消失, Active HMaster 透過 Watch 立刻得知並將該機掌管的 Regions 重新指派到其他健康伺服器 (接著舊快取的用戶端便透過上述 Stale Cache Recovery 自動切換過去).
 - **單列強一致 (Row-Level Strict Consistency / Linearizability)**: 不同於 Cassandra 或 DynamoDB 採用的最終一致性, HBase 對單一列提供線性一致性 — 任何成功寫入後, 後續讀取必然看到最新值. 之所以能做到這點, 關鍵在於 **每個 Region 同一時刻只由唯一一台 RegionServer 獨佔負責**: 針對同一列的所有讀寫都在同一台機器的記憶體與日誌上排隊序列化, 根本不會出現多台主節點並發寫入同一列的分歧.
 - **放棄跨列分散式交易 (No Multi-Row 2PC)**: 相對地, HBase 原生 **不支援跨多列或多 Region 的 Two-Phase Commit (2PC)**. 原因直接呼應 [Chapter 05](05-consistency-replication-transactions.md): 跨節點 2PC 若搭配 2PL 網路鎖定, 會讓高吞吐的寫入流全面卡在跨網路等待與死鎖處理上, 直接抵銷掉底層費盡心思打造 LSM-Tree 所換來的寫入效能.
+
+![HMaster Active/Backup 選主與 RegionServer Ephemeral 心跳 (成大講義 P180)](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch06-hbase-hmaster-zk.png)
+
+圖 6.10 - HBase 透過 ZooKeeper Quorum 維護唯一 Active HMaster 防腦裂, 並以 Ephemeral Node 心跳即時偵測 RegionServer 故障 (成大講義 P180).
 
 ## 6. 銜接下一章: HFile 實際存在哪裡?
 
