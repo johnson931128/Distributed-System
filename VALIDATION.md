@@ -179,3 +179,19 @@ ZooKeeper 部分驗證的是有限隊列、CAS 與前驅消失的教學交錯；
 | --- | --- | --- |
 | HackMD 實際 Note 顯示 | `NOT_RUN` | 尚無 HackMD Note URL，需從 GitHub 逐篇 Pull 後再檢查雙平台呈現（所有圖片均已採用完整 raw URL）。 |
 | 真實叢集 / 節點部署測試 | `NOT_RUN` | 算例程式僅驗證有限數學與流程案例，未部署真實 HBase、HDFS、Spark、Kafka 或區塊鏈節點。 |
+
+## 11. 2026-12-02：Chapter 01–04 講義範例圖與重點強化更新
+
+將 `notes/01-logical-clocks-checkpointing.md` 至 `notes/04-peer-to-peer-gossip.md` 同步對齊 Chapter 05–09 的教材標準，並逐章提交：
+
+- **Chapter 01（P18–P40）**：新增 8 張裁切講義圖（`ch01-lamport-example` 至 `ch01-recovery-line`），補入 P22/P23/P29/P31/P32/P34/P37/P38/P40 英文原文定義，強化 Lamport Clock `Clock consistency condition` 與 `Strong consistency` 的同圖並行反例（P24 的 `3 < 4`）及 Chandy-Lamport Marker FIFO 時間邊界與 50 元守恆推演。
+- **Chapter 02（P41–P62）**：新增 8 張裁切講義圖（`ch02-flp-triangle` 至 `ch02-paxos-adoption`），補入 P46/P48/P52/P53/P57/P59/P60 英文原文定義，串聯 Proposer/Acceptor/Learner 生命週期、Competing Proposers Race 阻斷與 Value Adoption 強制沿用，並完整保留既有的 Learner 擴展唯讀副本算例。
+- **Chapter 03（P63–P89）**：新增 6 張裁切講義圖（`ch03-hadoop-ecosystem` 至 `ch03-thundering-herd-solved`），補入 P73/P74/P79/P85/P86 英文原文定義，強化 ZAB 嚴格主備模型與專屬 FIFO 通道對比 Multi-Paxos，以及 `SEQUENCE | EPHEMERAL` 前驅監看將驚群喚醒由 $O(M)$ 降至 $O(1)$ 的量級對照。
+- **Chapter 04（P90–P117）**：保留既有 `ch04-can-node-join.png` 並新增 17 張裁切講義圖（共 18 張），補入 P94/P103/P107/P108/P112/P114 英文原文定義，強化 Gossip 初期純 Pull 在 10,000 節點下的 9,999 次盲目請求壅塞對比與 Chord Finger Table 每跳距離減半的 $O(\log N)$ 路由推導。
+
+### 本機實測結果
+
+- **圖片目檢**：40 張 Chapter 01–04 圖片（39 張新裁切 + 1 張既有 CAN 圖）皆已產出檢核圖逐張目檢，確認無裁字、無鄰欄殘字、無 Beamer 導覽列殘留。
+- **靜態語法與連結檢查**：四章 Markdown 全數通過 UTF-8、半形標點、標題無 LaTeX、無 `\operatorname`、`$` 配對、GitHub GFM `)$)` 邊界檢查與本機圖片存在性驗證（0 錯誤），`git diff --check` 通過。
+- **有限算例驗證**：重跑 `python3 tools/verify-examples.py`、`python3 tools/verify-coordination-p2p.py` 與 `python3 tools/verify-remaining-chapters.py` 均全數 PASS。
+- **線上狀態**：本紀錄於 `git push origin main` 前寫入，推送後另執行無頭 Chrome GitHub 實際渲染與 `raw.githubusercontent.com` HTTP 200 實測；HackMD 實際渲染與真實叢集部署維持 `NOT_RUN`。

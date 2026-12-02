@@ -9,7 +9,10 @@
 
 | 章節 | 檔案前綴 | 數量 | 對應講義頁碼 |
 | --- | --- | --- | --- |
-| Chapter 04 | `diagrams/ch04-can-node-join.png` | 1 | P106 |
+| Chapter 01 | `diagrams/ch01-*.png` | 8 | P24, P26, P30, P33, P36–P38, P40 |
+| Chapter 02 | `diagrams/ch02-*.png` | 8 | P48–P49, P55–P60 |
+| Chapter 03 | `diagrams/ch03-*.png` | 6 | P67, P72, P78, P80, P85–P86 |
+| Chapter 04 | `diagrams/ch04-*.png` | 18 | P93–P97, P102–P112, P114, P116 |
 | Chapter 05 | `diagrams/ch05-*.png` | 13 | P121, P126–P128, P130–P132, P134, P138, P149–P151, P153 |
 | Chapter 06 | `diagrams/ch06-*.png` | 9 | P162–P163, P166, P170–P173, P177, P180 |
 | Chapter 07 | `diagrams/ch07-*.png` | 11 | P188–P189, P192, P195–P197, P200–P201, P207–P209 |
