@@ -189,9 +189,13 @@ ZooKeeper 部分驗證的是有限隊列、CAS 與前驅消失的教學交錯；
 - **Chapter 03（P63–P89）**：新增 6 張裁切講義圖（`ch03-hadoop-ecosystem` 至 `ch03-thundering-herd-solved`），補入 P73/P74/P79/P85/P86 英文原文定義，強化 ZAB 嚴格主備模型與專屬 FIFO 通道對比 Multi-Paxos，以及 `SEQUENCE | EPHEMERAL` 前驅監看將驚群喚醒由 $O(M)$ 降至 $O(1)$ 的量級對照。
 - **Chapter 04（P90–P117）**：保留既有 `ch04-can-node-join.png` 並新增 17 張裁切講義圖（共 18 張），補入 P94/P103/P107/P108/P112/P114 英文原文定義，強化 Gossip 初期純 Pull 在 10,000 節點下的 9,999 次盲目請求壅塞對比與 Chord Finger Table 每跳距離減半的 $O(\log N)$ 路由推導。
 
-### 本機實測結果
+### 實測結果（本機 + GitHub 線上實際渲染）
 
 - **圖片目檢**：40 張 Chapter 01–04 圖片（39 張新裁切 + 1 張既有 CAN 圖）皆已產出檢核圖逐張目檢，確認無裁字、無鄰欄殘字、無 Beamer 導覽列殘留。
 - **靜態語法與連結檢查**：四章 Markdown 全數通過 UTF-8、半形標點、標題無 LaTeX、無 `\operatorname`、`$` 配對、GitHub GFM `)$)` 邊界檢查與本機圖片存在性驗證（0 錯誤），`git diff --check` 通過。
 - **有限算例驗證**：重跑 `python3 tools/verify-examples.py`、`python3 tools/verify-coordination-p2p.py` 與 `python3 tools/verify-remaining-chapters.py` 均全數 PASS。
-- **線上狀態**：本紀錄於 `git push origin main` 前寫入，推送後另執行無頭 Chrome GitHub 實際渲染與 `raw.githubusercontent.com` HTTP 200 實測；HackMD 實際渲染與真實叢集部署維持 `NOT_RUN`。
+- **GitHub 線上實際驗證**：
+  - 40/40 個 `raw.githubusercontent.com` 圖片 URL 均回傳 HTTP 200 且檔案非空。
+  - 無頭 Chrome（Playwright）實測 Ch02（8 圖、56 MathJax、4 Mermaid）、Ch03（6 圖、25 MathJax、5 Mermaid）、Ch04（18 圖、161 MathJax、8 Mermaid）與 `assets/README.md` 皆為 HTTP 200、`0` 破圖、`0` `merror`、`0` 未解析 `$` 或 `**`。
+  - Ch01 初檢捕獲 5 處未解析 `$`（`$P_i$→$P_j$` 與 `$S^*$`），已於 `de26a2b` 修正並推送，直接擷取 GitHub 線上 `<article class="markdown-body">` 複驗確認 HTTP 200、`8` 圖、`240` `<math-renderer>`、`5` Mermaid、`0` 未解析 `$` 或 `**`。
+- **平台範圍調整**：依使用者 2026-12-02 指示，本專案不再維護或驗收 HackMD，僅以 GitHub 為唯一發布與驗收平台（已同步清理 `AGENTS.md`、`README.md`、`notes/README.md`、`assets/README.md`）；真實叢集部署與故障注入測試仍為 `NOT_RUN`。

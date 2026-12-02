@@ -10,18 +10,18 @@
 
 ## 章節導覽
 
-| 章節 | 講義範圍 | 筆記與內容 | 學習/撰寫狀態 | HackMD |
-| --- | --- | --- | --- | --- |
-| 00 | P1–P17 | [Course Introduction](00-course-introduction.md): 課程定位, 設計取捨, 課程安排, 練習題 | 已學習/已撰寫 | 待連結 |
-| 01 | P18–P40 | [Logical Clocks, Global States & Checkpointing](01-logical-clocks-checkpointing.md): 時鐘核算, Marker, Z-Cycle, Recovery Line | 已學習/已撰寫 | 待連結 |
-| 02 | P41–P62 | [Fault Tolerance, Paxos & Raft](02-fault-tolerance-paxos-raft.md): 協定狀態, 完整訊息路徑, 競爭, Adoption, Raft 日誌安全性 | 已學習/已撰寫 | 待連結 |
-| 03 | P63–P89 | [ZooKeeper](03-zookeeper.md): ZAB, Session, Watch, Lock 與 fencing | 待閱讀/已整理 | 待連結 |
-| 04 | P90–P117 | [P2P & Gossip](04-peer-to-peer-gossip.md): Push/Pull, CAN, Chord, CFS 與安全邊界 | 待閱讀/已整理 | 待連結 |
-| 05 | P118–P155 | [Consistency, Replication & Transactions](05-consistency-replication-transactions.md): Sequential Consistency, ACID Isolation, OCC 與 2PC 整合 | 待閱讀/已整理 | 待連結 |
-| 06 | P156–P182 | [LevelDB & HBase](06-leveldb-hbase.md): LSM-Tree 寫入放大, Bloom Filter 無偽陰性, Compaction 與 HBase `.META.` 快取 | 待閱讀/已整理 | 待連結 |
-| 07 | P183–P210 | [HDFS, MapReduce, YARN & Spark](07-hdfs-mapreduce-yarn-spark.md): NameNode 小檔案瓶頸, MapReduce, YARN/DRF 與 Spark RDD Lineage 重算 | 待閱讀/已整理 | 待連結 |
-| 08 | P211–P238 | [Kafka & Stream Processing](08-kafka-stream-processing.md): Partition 全序, ISR, `sendfile()` Zero-Copy 與 Kafka Streams Changelog 狀態還原 | 待閱讀/已整理 | 待連結 |
-| 09 | P239–P270 | [Blockchain Foundations](09-blockchain-foundations.md): ECC, PoW 分叉與最長鏈原則, Smart Contract 被動觸發與確定性執行 | 待閱讀/已整理 | 待連結 |
+| 章節 | 講義範圍 | 筆記與內容 | 學習/撰寫狀態 |
+| --- | --- | --- | --- |
+| 00 | P1–P17 | [Course Introduction](00-course-introduction.md): 課程定位, 設計取捨, 課程安排, 練習題 | 已學習/已撰寫 |
+| 01 | P18–P40 | [Logical Clocks, Global States & Checkpointing](01-logical-clocks-checkpointing.md): 時鐘核算, Marker, Z-Cycle, Recovery Line | 已學習/已撰寫 |
+| 02 | P41–P62 | [Fault Tolerance, Paxos & Raft](02-fault-tolerance-paxos-raft.md): 協定狀態, 完整訊息路徑, 競爭, Adoption, Raft 日誌安全性 | 已學習/已撰寫 |
+| 03 | P63–P89 | [ZooKeeper](03-zookeeper.md): ZAB, Session, Watch, Lock 與 fencing | 待閱讀/已整理 |
+| 04 | P90–P117 | [P2P & Gossip](04-peer-to-peer-gossip.md): Push/Pull, CAN, Chord, CFS 與安全邊界 | 待閱讀/已整理 |
+| 05 | P118–P155 | [Consistency, Replication & Transactions](05-consistency-replication-transactions.md): Sequential Consistency, ACID Isolation, OCC 與 2PC 整合 | 待閱讀/已整理 |
+| 06 | P156–P182 | [LevelDB & HBase](06-leveldb-hbase.md): LSM-Tree 寫入放大, Bloom Filter 無偽陰性, Compaction 與 HBase `.META.` 快取 | 待閱讀/已整理 |
+| 07 | P183–P210 | [HDFS, MapReduce, YARN & Spark](07-hdfs-mapreduce-yarn-spark.md): NameNode 小檔案瓶頸, MapReduce, YARN/DRF 與 Spark RDD Lineage 重算 | 待閱讀/已整理 |
+| 08 | P211–P238 | [Kafka & Stream Processing](08-kafka-stream-processing.md): Partition 全序, ISR, `sendfile()` Zero-Copy 與 Kafka Streams Changelog 狀態還原 | 待閱讀/已整理 |
+| 09 | P239–P270 | [Blockchain Foundations](09-blockchain-foundations.md): ECC, PoW 分叉與最長鏈原則, Smart Contract 被動觸發與確定性執行 | 待閱讀/已整理 |
 
 閱讀順序為 00 → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09; 全十章縮寫, 專有名詞與操作 API 總表見 [全課程名詞大全 (Glossary)](glossary.md).
 
@@ -32,7 +32,7 @@
 - `教學補充`/"延伸補充": 自製例子, 正確性解釋與超出投影片的細節, 不冒充教授原文.
 - `[待確認]`: 無法由已讀來源確定的資訊, 不能寫成已查核事實.
 
-除標為"講義原例"者外, 筆記的圖, 數值案例, 時間軸與選擇題皆為自製. Mermaid 為原創重繪, 技術依據見所在小節, 未複製課程整頁或使用授權不明的外部圖片.
+除標為 "講義原例" 者外, 筆記的圖, 數值案例, 時間軸與選擇題皆為自製. Mermaid 為原創重繪, 技術依據見所在小節, 未複製課程整頁或使用授權不明的外部圖片.
 
 ## 各章需要保留的來源差異
 
@@ -47,9 +47,9 @@
 9. Chapter 08: P220/P222 將 `acks=all` 類比為 ISR 多數確認; 正文補出實務需搭配 `min.insync.replicas` 防止 ISR 縮減為單節點. P230 的 `sendfile()` 零拷貝另補充 TLS 加密或格式轉換的適用限制.
 10. Chapter 09: P257–P258 區分正常網路分區分叉與惡意篡改拒絕; 正文補出 PoW 機率性最終性與 51% 算力假設邊界, 以及 Smart Contract 需靠 Oracle 取得外部確定性輸入.
 
-## GitHub 與 HackMD 導覽備援
+## 完整 GitHub 連結
 
-GitHub 內使用上方相對連結. HackMD 的章節 Note URL 未知, 先保留"待連結"; 若相對路徑不能導覽, 可使用:
+GitHub 內可直接使用上方相對連結; 需外部直接分享時可使用以下完整 URL:
 
 - [GitHub 專案入口](https://github.com/johnson931128/Distributed-System)
 - [全課程名詞大全 完整 URL](https://github.com/johnson931128/Distributed-System/blob/main/notes/glossary.md)
@@ -64,6 +64,4 @@ GitHub 內使用上方相對連結. HackMD 的章節 Note URL 未知, 先保留"
 - [Chapter 08 完整 URL](https://github.com/johnson931128/Distributed-System/blob/main/notes/08-kafka-stream-processing.md)
 - [Chapter 09 完整 URL](https://github.com/johnson931128/Distributed-System/blob/main/notes/09-blockchain-foundations.md)
 
-這些是預定的 Repository 文件路徑; 本機 commit 尚未 push 前, 不能假定線上已存在. 每篇新 HackMD Note 應從既有 GitHub 檔案 **Pull**; 不可用空白 Note Push 覆蓋 GitHub.
-
-後續待辦: 使用者依序閱讀 Chapter 03–09; 建立實際 HackMD 連結; 發布後分別驗證 GitHub 與 HackMD 兩平台的表格, 公式, Mermaid 圖與跨章節導覽. 完整同步與圖片 URL 規則見根目錄 `AGENTS.md`.
+後續待辦: 使用者依序閱讀 Chapter 03–09. 撰寫與驗收規範見根目錄 `AGENTS.md`.

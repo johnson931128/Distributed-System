@@ -1,6 +1,6 @@
 # 圖表資產
 
-本目錄統一存放各章節使用的公開圖片 (`assets/diagrams/*.png`). Markdown 圖片一律使用完整 GitHub Raw URL (`https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/檔名.png`), 以同時支援 GitHub 與 HackMD 顯示; 必須先推送到 GitHub 再驗證實際外部圖片載入.
+本目錄統一存放各章節使用的公開圖片 (`assets/diagrams/*.png`). Markdown 圖片一律使用完整 GitHub Raw URL (`https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/檔名.png`), 並於推送至 GitHub 後驗證實際外部圖片載入.
 
 ## 來源與整理紀錄
 
