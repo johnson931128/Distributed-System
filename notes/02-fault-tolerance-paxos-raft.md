@@ -16,11 +16,15 @@ A 掉電停止執行, 屬於當機故障 (Crash Failure). 它仍在運作卻漏�
 
 以下採當機後可回復 (Crash Recovery) 的模型. 訊息可能延遲, 遺失, 重複或重排. 節點可以重啟, 前提是必要的協定狀態仍在磁碟上. 後續提到可繼續進展時, 還須有足夠節點互通, 且重試的訊息終能送達.
 
-"無限延遲"與"遺失"在等待者眼中可能無法區分, 但在形式模型內應區別: 可靠通道可以允許任意大的有限延遲, 同時要求正確接收者最終收到訊息.
+"無限延遲" 與 "遺失" 在等待者眼中可能無法區分, 但在形式模型內應區別: 可靠通道可以允許任意大的有限延遲, 同時要求正確接收者最終收到訊息.
 
 ### 2.2 非同步, Timeout 與懷疑
 
-**非同步模型 (Asynchronous Model)** 無法假定封包多久必到, 也無法保證遠端多久會被排到執行. 如果本地只等 500 ms, 訊息在路上, 磁碟卡住, 程式暫停或機器當機, 看起來都一樣.
+**非同步模型 (Asynchronous Model)** 無法假定封包多久必到, 也無法保證遠端多久會被排到執行. 講義 P46 將非同步環境最根本的難題歸納為一句話:
+
+> **The core challenge**: It is fundamentally impossible to distinguish a permanently crashed node from a temporarily slow network or process.
+
+如果本地只等 500 ms, 訊息在路上, 磁碟卡住, 程式暫停或機器當機, 看起來都一樣.
 
 ```text
 執行 A：Leader 已 crash                → 500 ms 無回覆
@@ -41,11 +45,28 @@ A 掉電停止執行, 屬於當機故障 (Crash Failure). 它仍在運作卻漏�
 
 不一致決定一旦發生, 後來統一結果也不能抹去先前違反安全性的回覆. 相反地, 暫時未完成可以只是等待, 無法僅憑有限等待證明永不終止.
 
-### 3.2 FLP 的假設與結論
+### 3.2 FLP 的假設, 直覺與結論
 
-**FLP 不可能性 (Fischer–Lynch–Paterson Impossibility)** 設定的是完全非同步, 確定性的訊息傳遞共識. 即使通道可靠, 且最多只有一個程序可能當機, 也存在合法的執行順序, 使符合協議一致性與非平凡決定要求的演算法一直無法決定.
+![FLP 不可能性定理三難取捨示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch02-flp-triangle.png)
 
-證明從 **雙價狀態 (Bivalent State)** 出發: 接下來若安排不同事件, 系統仍可能決定 0 或 1. 排程可以一步步避開會鎖定其中一個結果的轉移, 讓仍正常的程序持續執行, 訊息最終送達, 卻一直留有兩種決定的可能.
+圖 2.1a - 講義 P48 的 FLP 不可能性三角. 在完全非同步網路中, 只要存在至少 1 個可能發生的當機故障, 確定性共識演算法便無法同時滿足 Safety 與 Liveness (成大講義 P48).
+
+**FLP 不可能性 (Fischer–Lynch–Paterson Impossibility)** 設定的是完全非同步, 確定性的訊息傳遞共識. 即使通道可靠, 且最多只有一個程序可能當機, 也存在合法的執行順序, 使符合協議一致性與非平凡決定要求的演算法一直無法決定. 講義 P48 明確指出工程系統面對此限制的取捨與 Paxos 的立場:
+
+> **Theoretical limit**: In a fully asynchronous system, no deterministic algorithm can solve consensus if even one node might crash.
+>
+> **Paxos' choice**: Paxos strictly guarantees safety. It will never agree on conflicting values, but it may sacrifice liveness (e.g., getting stuck in a Dueling Proposers loop).
+
+![FLP 雙價狀態三節點平手僵局示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch02-flp-bivalent.png)
+
+圖 2.1b - 講義 P49 的雙價狀態直覺範例. Node A 投 0, Node B 投 1, 關鍵決定權在 Node C; 當網路無限期延遲 Node C 的選票時, A 與 B 無法判斷 C 究竟是當機還是僅僅延遲 (成大講義 P49).
+
+證明從 **雙價狀態 (Bivalent State)** 出發: 接下來若安排不同事件, 系統仍可能決定 0 或 1. 在圖 2.1b 的三節點情境中, Node A 投 0, Node B 投 1, 決定完全取決於第三位關鍵投票者 (Tie-breaker) Node C:
+
+- 如果 A 與 B 為了維持 **Liveness** 而不等 C 就逕自做決定, C 延遲中的選票稍後抵達時就可能造成衝突, 破壞 **Safety**.
+- 如果 A 與 B 為了維持 **Safety** 而持續等待 C, 卻碰巧 C 已經永久當機, 系統就會永遠停滯, 失去 **Liveness**.
+
+在形式證明中, 對抗式排程器 (Adversarial control) 可以一步步延遲關鍵訊息, 避開會鎖定其中一個結果的轉移, 讓仍正常的程序持續執行, 訊息最終送達, 卻一直留有兩種決定的可能.
 
 ### 3.3 工程上如何面對限制?
 
@@ -112,6 +133,10 @@ accepted_v = None           # 對應的值；None 在此表示尚無記錄
 
 A1, A2, A3 起初都沒有承諾或接受紀錄. 此例要用提案編號 10 選定值 A, 多數為兩票.
 
+![Basic Paxos 正常路徑 Happy Path 訊息交換圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch02-paxos-happy-path.png)
+
+圖 2.2a - 講義 P58 的 Happy Path 範例. 單一 Proposer 發送 `Prepare(10)` 取得多數 `Promise(10, null)` 後, 接著送出 `Accept(10, "A")` 並順利獲得多數 `Accepted` (成大講義 P58).
+
 ```mermaid
 sequenceDiagram
     participant P as Proposer
@@ -135,21 +160,35 @@ sequenceDiagram
     P->>A3: Accept(10, A)，可較晚完成
 ```
 
-圖 2.1 - 編號 10 從詢問歷史, 接受到學習. A2 一持久接受就達到多數, Proposer 與 Learner 稍後才得知. A3 即使未回 Promise, 也可在 promised_n≤10 時接受 Phase 2 (成大講義 P52–P54, P58).
+圖 2.2b - 編號 10 從詢問歷史, 接受到學習的完整階段對照. A2 一持久接受就達到多數, Proposer 與 Learner 稍後才得知. A3 即使未回 Promise, 也可在 `promised_n <= 10` 時接受 Phase 2 (成大講義 P52–P54, P58).
 
 停在兩張 Promise 到達時, A1 和 A2 的狀態都是 `(promise=10, accepted=None)`. 這個多數只限制未來能接受什麼. 下一步 A1 先持久接受 $(10,A)$, 仍只有一份. 等 A2 也持久接受, A 才成為 Chosen, 即使第二張 Accepted 回覆還在網路上. P 收到回覆再通知 L, L 確認結果成為 Learned, 交給應用執行後才算 Applied. A3 可以稍後追趕.
 
-## 7. Basic Paxos: 完整協定
+## 7. Basic Paxos: 完整協定與角色生命週期
 
-### 7.1 Phase 1: Prepare/Promise
+### 7.1 Phase 1: Prepare/Promise 與 Proposer 生命週期
 
-1. Proposer 為此 instance 選唯一編號 n, 向 Acceptor 發 `Prepare(n)`.
-2. Acceptor 若 `n > promised_n`, 先持久更新 promised_n=n, 再回 `Promise(n, accepted_n, accepted_v)`.
-3. 若 n 較小, 拒絕或忽略. 實作可回目前 promised_n 以加速重試.
-4. 若等於 promised_n, 可用冪等方式重送目前 Promise. 這是重複傳送處理, 不得讓同編號對應兩個不同 Proposer/值.
-5. Proposer 收到同一 instance, 同一 n 的多數不同 Acceptor Promise 後, 才能進入 Phase 2. 不能把同一節點的重送票算兩次.
+講義 P52 強調 Phase 1 不只建立提案權威, 更在 Promise 回覆中夾帶既有歷史 (**Data piggybacking**):
+
+> **Phase 1b (Promise)**: Upon receiving `Prepare(n)`, an Acceptor checks if $n$ is greater than any proposal number it has already responded to. If so, it promises not to accept any future proposals numbered less than $n$.
+>
+> **Data piggybacking**: Crucially, within this promise, the Acceptor also returns the highest-numbered proposal it has accepted so far, along with its value.
+
+1. Proposer 為此 instance 選唯一編號 $n$, 向 Acceptor 發 `Prepare(n)`.
+2. Acceptor 若 `n > promised_n`, 先持久更新 `promised_n = n`, 再回 `Promise(n, accepted_n, accepted_v)`.
+3. 若 $n$ 較小, 拒絕或忽略. 實作可回目前 `promised_n` 以加速重試.
+4. 若等於 `promised_n`, 可用冪等方式重送目前 Promise. 這是重複傳送處理, 不得讓同編號對應兩個不同 Proposer 或值.
+5. Proposer 收到同一 instance, 同一 $n$ 的多數不同 Acceptor Promise 後, 才能進入 Phase 2. 不能把同一節點的重送票算兩次.
+
+![Paxos Proposer 角色生命週期流程圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch02-paxos-proposer-lifecycle.png)
+
+圖 2.3a - 講義 P55 的 Proposer 生命週期. 若任一階段未能在時限內湊足多數 (`No / Timeout`), Proposer 必須延遲重試並挑選更大的唯一編號 $n$ 重新執行 Phase 1 (成大講義 P55).
 
 ### 7.2 Value Adoption: 本輪值的選擇
+
+講義 P53 明確界定 Phase 2a 的選值強制規則:
+
+> **Phase 2a (Propose)**: If the Proposer receives promises from a majority of Acceptors, it sends an `Accept(n, v)` message. The value $v$ is its own desired value ONLY IF the Acceptors reported no previously accepted values. Otherwise, $v$ must be the value of the highest-numbered proposal reported by the Acceptors.
 
 從採用的 Phase 1 quorum 中:
 
@@ -158,7 +197,11 @@ sequenceDiagram
 
 比較的是各回覆帶回來的舊提案編號. 例如收到 $(12,Y)$ 與 $(8,X)$, 就沿用編號 12 的 Y. 本輪發出 `Accept` 之後, 同一個編號始終只能搭配同一個值.
 
-### 7.3 Phase 2: Accept/Accepted
+### 7.3 Phase 2: Accept/Accepted 與 Acceptor 生命週期
+
+![Paxos Acceptor 角色生命週期流程圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch02-paxos-acceptor-lifecycle.png)
+
+圖 2.3b - 講義 P56 的 Acceptor 生命週期. Acceptor 僅維護最高承諾編號 $n_h$ 與已接受紀錄: 面對 `Prepare(n)` 檢查 $n > n_h$, 面對 `Accept(n, v)` 檢查 $n \ge n_h$, 否則拒絕 (成大講義 P56).
 
 ```text
 on Prepare(n):
@@ -177,29 +220,43 @@ on Accept(n, v):
 
 Accept 到達時, Acceptor 不必曾經回覆這位 Proposer 的 Prepare. 條件是沒有承諾更大的編號. 故 Phase 1 與 Phase 2 quorum 可以不同, 只要採用保證相交的 quorum 規則.
 
-當多數不同 Acceptor 接受相同 $(n,v)$, v 即 Chosen. 不能把 A1 的 $(10,X)$ 與 A2 的 $(20,Y)$ 加起來當成某個值的兩票.
+當多數不同 Acceptor 接受相同 $(n,v)$, $v$ 即 Chosen. 不能把 A1 的 $(10,X)$ 與 A2 的 $(20,Y)$ 加起來當成某個值的兩票.
 
-### 7.4 Learn/Commit 與應用
+### 7.4 Learn/Commit 與 Learner 生命週期
 
-前兩階段決定值, 學習者接著要得知結果. 一種做法是接受者各自通報, 另一種是由已收齊多數接受回覆的提議者轉告. 講義 P54 把這段通知寫作 Phase 3 (Commit/Learn).
+前兩階段決定值, 學習者接著要得知結果. 一種做法是接受者各自通報, 另一種是由已收齊多數接受回覆的提議者轉告. 講義 P54 把這段通知寫作 Phase 3 (Commit/Learn), 並在 P57 強調 Learner 對外提供唯讀服務前必須嚴格等待共識證明:
 
-在提議者遵守協定的模型中, Proposer 可在確認多數後送 `Commit(instance,n,v)`. 若由 Accepted 通知自行判斷, 必須驗證 instance, n, v, 不同 Acceptor 與 quorum. 不能收到單一 Acceptor 的 Accepted 就 Applied.
+> **Proof of consensus**: The Learner strictly awaits the final Commit message. It safely ignores any intermediate state reading attempts from external clients until consensus is locally applied.
+
+![Paxos Learner 角色生命週期流程圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch02-paxos-learner-lifecycle.png)
+
+圖 2.3c - 講義 P57 的 Learner 生命週期. Learner 只有確認共識已成立 (`Consensus Proven? = Yes`) 後才將值套用至本地狀態機並回應 Client 讀取請求, 不會暴露尚未確定的中間提案 (成大講義 P57).
+
+在提議者遵守協定的模型中, Proposer 可在確認多數後送 `Commit(instance,n,v)`. 若由 Accepted 通知自行判斷, 必須驗證 instance, n, v, 不同 Acceptor 與 quorum. 不能收到單一 Acceptor 的 Accepted 就 Applied. 結合 §5.1 的角色分工, 正因 Learner 不參與投票且嚴格套用已證明結果, 才能安全作為水平擴展的唯讀副本.
 
 Learner 將結果交給應用後的執行順序, 統一在 §10.3 討論.
 
 ## 8. 競爭, 拒絕與 Value Adoption
 
-### 8.1 P59: 較高 Promise 打斷較低提案
+在非同步網路中, 多個 Proposer 同時發起提案是常態. Paxos 如何在激烈競爭下依然 100% 守護 Safety? 講義 P59 與 P60 將保護機制拆成兩個緊密銜接的關鍵階段: **高編號搶先阻斷 (Rejection)** 與 **歷史值強制沿用 (Adoption)**.
+
+### 8.1 P59: 較高 Promise 打斷較低提案 (Competing Proposers Race)
+
+![Paxos 多提議者競爭衝突與 Acceptor 拒絕舊編號示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch02-paxos-competing-proposers.png)
+
+圖 2.4a - 講義 P59 的多 Proposer 競爭場景. Proposer 1 先以 `Prepare(10)` 取得 Promise, 但在其 `Accept(10, "X")` 抵達前, Proposer 2 以 `Prepare(20)` 讓 Acceptor 2 更新承諾為 20; 最終 Acceptor 2 嚴格拒絕較舊的 `Accept(10, "X")` (成大講義 P59).
+
+> **Conflict mechanism**: Acceptor 2 promised to ignore anything below 20. When Proposer 1 attempts to enforce its proposed data payload (value "X") with proposal 10, Acceptor 2 strictly rejects it to guarantee safety.
 
 固定 A1, A2, A3, $q=2$:
 
 1. P1 以 `Prepare(10)` 向 A1, A2 取得 Promise, 原本想提 X.
-2. P2 以 `Prepare(20)` 向 A2, A3 取得 Promise.
-3. P1 的 `Accept(10,X)` 到 A1, A1 未答應更大編號, 接受.
-4. 同訊息到 A2 時, A2 已 promised_n=20, 拒絕.
-5. P1 在本例只取得一票, 還未選定 X. 稍後要重試, 需選大於已知 20 的新編號, 重新查歷史.
+2. P2 以 `Prepare(20)` 向 A2, A3 取得 Promise, 使 A2 持久記錄 `promised_n = 20`.
+3. P1 的 `Accept(10,X)` 先到 A1, A1 尚未答應更大編號, 於是接受並記下 `(10, X)`.
+4. 同訊息到 A2 時, A2 已 `promised_n = 20`, 因 $20 > 10$ 而嚴格拒絕.
+5. P1 在本例只取得 A1 一票, 未達多數 $q=2$, 因此 X 尚未選定. 稍後 P1 若要重試, 必須選大於 20 的新編號重新查歷史.
 
-這時若 P2 的 Phase 1 quorum 是 $\{A_2,A_3\}$, 且兩者都無 Accepted, 它可以合法選 Y. A1 單獨接受過 X 不會永久鎖住全系統只能選 X.
+這時若 P2 的 Phase 1 quorum 是 $\{A_2,A_3\}$, 且兩者都無 Accepted, 它可以合法選 Y. A1 單獨接受過 X 不會永久鎖住全系統只能選 X. 反之, 倘若 P2 查詢的 quorum 剛好涵蓋了已經接受 `(10, X)` 的 A1 (或者 X 已經被 A1, A2 選定), 就會進入下一個 Safety 關鍵防線: Value Adoption.
 
 ```mermaid
 sequenceDiagram
@@ -223,13 +280,19 @@ sequenceDiagram
     A2-->>P1: 拒絕，已承諾 20
 ```
 
-圖 2.2 - A2 更新承諾後拒絕舊請求, A1 單獨接受 X 仍不足 $q=2$ (成大講義 P59).
+圖 2.4b - A2 更新承諾後拒絕舊請求的時序對照, A1 單獨接受 X 仍不足 $q=2$ (成大講義 P59).
 
-### 8.2 P60: 採用 quorum 回報的歷史
+### 8.2 P60: 採用 quorum 回報的歷史 (Value Adoption)
 
-這次換一種訊息順序. A1 已接受 $(10,X)$, 而 P2 用來選值的多數中包含 A1. 若 $(10,X)$ 是該多數回報的最高已接受提案, P2 就要用 X 搭配本輪編號 20, 發出 `Accept(20,X)`.
+![Paxos Value Adoption 強制沿用已接受值 X 示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch02-paxos-adoption.png)
 
-這是 §8.1 的另一種執行. 如果 P2 已用 20 送出 Y, 再收到 A1 的回覆也不能把同一編號改成 X. 要重新協商, 就換新編號並重新收集一輪承諾.
+圖 2.4c - 講義 P60 的 Value Adoption 場景. Acceptor 1 在收到 `Prepare(20)` 前已接受 `(10, "X")`, 因此在 `Promise(20, acc=10:"X")` 中回報該紀錄; Proposer 2 即使原本想提其他值, 也必須機械式地放棄原值並改送 `Accept(20, "X")` (成大講義 P60).
+
+> **Safety guarantee**: Because Acceptor 1 returned a previously accepted value to Proposer 2, Proposer 2 is mechanically forced to abandon its own desired value and propagate value "X" instead.
+
+在這個執行順序中, A1 已接受 `(10, X)`, 而 P2 在送出 `Prepare(20)` 後用來選值的多數中包含了 A1. 由於 P2 根本無法分辨 "究竟只有 A1 一台接受過 X, 還是已有某個多數選定 X", 為了確保絕不覆寫任何可能已經 Chosen 的值, 協定強制規定: 只要該多數回報的最高已接受提案是 `(10, X)`, P2 就必須放棄自己原本想提的值, 改以 X 搭配本輪編號 20 發出 `Accept(20, X)`, 最終在多數上達成對 X 的共識.
+
+請注意這與 §8.1 是兩種不同的訊息抵達順序. 如果 P2 先從 $\{A_2, A_3\}$ 湊足多數且已用編號 20 送出 `Accept(20, Y)`, 之後才收到 A1 遲來的回覆, 也絕不能把同一個編號 20 改成 X. 要重新協商, 就必須換更大的新編號並重新收集一輪承諾.
 
 ### 8.3 自製例: Prepare(20) 收到 (12,Y)
 
@@ -241,7 +304,7 @@ P 的 quorum 為 $\{A_1,A_2\}$. 比較歷史編號 12 與 8, 取 12 對應的 Y,
 - **12**: 已收到的歷史 Accepted Proposal Number, 用於選值.
 - **Y**: 沿用的 Value.
 
-不能發 `Accept(12,Y)` 代替本輪, 因為節點已 Promise 20, 會拒絕 12. 也不能選"數值較大"的 X 或 Y, Value 未必是可比較的數字. 此例沒有宣稱 Y 過去已 Chosen, 即使只有 A1 接受過, 它仍是本 quorum 規則要求採用的值.
+不能發 `Accept(12,Y)` 代替本輪, 因為節點已 Promise 20, 會拒絕 12. 也不能選 "數值較大" 的 X 或 Y, Value 未必是可比較的數字. 此例沒有宣稱 Y 過去已 Chosen, 即使只有 A1 接受過, 它仍是本 quorum 規則要求採用的值.
 
 ### 8.4 已 Chosen 後為何不能改值?
 
@@ -295,15 +358,15 @@ slot 2: ballot 10 -> add(x, 2)
 slot 3: ballot 20 -> set(y, 7)
 ```
 
-Ballot 10 可以服務多個 slot; slot 2 也可能曾經在 ballot 8 接受過命令, 後來由 ballot 10 恢復同一值. Slot 表示"哪個位置", Ballot 表示"哪一輪協調權限". 不能用比較 Ballot 判斷兩命令的應用先後.
+Ballot 10 可以服務多個 slot; slot 2 也可能曾經在 ballot 8 接受過命令, 後來由 ballot 10 恢復同一值. Slot 表示 "哪個位置", Ballot 表示 "哪一輪協調權限". 不能用比較 Ballot 判斷兩命令的應用先後.
 
 ### 10.2 Stable Leader 到底省下什麼?
 
 **穩定領導者 (Stable Leader)** 先以某個 Ballot 完成涵蓋適用 slots 的 Phase 1, 取得多數承諾與相關歷史. 只要權限仍有效, 對後續可安全使用的位置, 可直接做 Phase 2, 而不必每筆命令重新 Prepare/Promise.
 
-不能把"曾在 slot 1 做過 Prepare"自動當成全體未來 slots 的權限. 實作必須定義 Promise 的範圍, 以及如何取得各 slot 已接受的值. 換 Leader 後也必須恢復未完成 slots, 保留可能已 Chosen 的命令, 必要時以合法 no-op 補洞, 不能任意覆蓋未知位置.
+不能把 "曾在 slot 1 做過 Prepare" 自動當成全體未來 slots 的權限. 實作必須定義 Promise 的範圍, 以及如何取得各 slot 已接受的值. 換 Leader 後也必須恢復未完成 slots, 保留可能已 Chosen 的命令, 必要時以合法 no-op 補洞, 不能任意覆蓋未知位置.
 
-在相同 Leader, 無競爭, 穩定 quorum 的教學模型下, Basic Paxos 決定新值需要兩輪 quorum request/response; Multi-Paxos 穩態可只需一輪 Phase 2. 這裡的"輪"不包含 Client→Leader, 結果傳播, 磁碟同步與應用時間, 亦不是實測 latency.
+在相同 Leader, 無競爭, 穩定 quorum 的教學模型下, Basic Paxos 決定新值需要兩輪 quorum request/response; Multi-Paxos 穩態可只需一輪 Phase 2. 這裡的 "輪" 不包含 Client→Leader, 結果傳播, 磁碟同步與應用時間, 亦不是實測 latency.
 
 ### 10.3 Applied 順序與確定性
 
@@ -341,25 +404,25 @@ sequenceDiagram
     Note over B: commitIndex=8，依序 Applied
 ```
 
-圖 2.3 - A 先透過 RequestVote 取得任期 4 的領導權, 之後才用 AppendEntries 複寫 index 8 (成大講義 P62 及 MIT 6.5840 Lecture 6).
+圖 2.5 - A 先透過 RequestVote 取得任期 4 的領導權, 之後才用 AppendEntries 複寫 index 8 (成大講義 P62 及 MIT 6.5840 Lecture 6).
 
 C 可較晚用相同前綴檢查追上. A 收到 B 的持久 ACK 後得知多數已複寫, B 在收到更新的 leaderCommit 前只知道自己已存入 entry 8. 這兩個進度影響各副本何時能執行命令.
 
 ### 11.2 假設與狀態
 
-固定 N 個 voting servers, Crash 模型, 可持久化儲存, 基本 quorum 仍為多數. 成員變更, 快照傳輸與 PreVote 等實作擴充不在這份核心流程內. 它們需要另行規範.
+固定 $N$ 個 voting servers, Crash 模型, 可持久化儲存, 基本 quorum 仍為多數. 成員變更, 快照傳輸與 PreVote 等實作擴充不在這份核心流程內. 它們需要另行規範.
 
 不同 Term 的 Leader 可在分區中暫時都自認為在任, 但舊 Term 不能繞過多數與任期檢查繼續提交.
 
 | 狀態 | 用途 | 保存方式 |
 | --- | --- | --- |
-|`currentTerm` | 已見最大任期 | 持久化 |
-|`votedFor` | 此 Term 已投給誰, 或 None | 持久化 |
-|`log[]` | 每項的 term 與 command, 位置為 index | 持久化 |
-|`commitIndex` | 已知已提交的最大 index | 核心論文列為 volatile; 重啟後須安全重建 |
-|`lastApplied` | 本地已套用最大 index | 核心論文列為 volatile; 與持久應用狀態需一致恢復 |
-|`nextIndex[f]` | Leader 下次向 follower f 傳送的位置 | Leader 的 volatile state |
-|`matchIndex[f]` | 已確認 follower f 複寫到哪裡 | Leader 的 volatile state |
+| `currentTerm` | 已見最大任期 | 持久化 |
+| `votedFor` | 此 Term 已投給誰, 或 None | 持久化 |
+| `log[]` | 每項的 term 與 command, 位置為 index | 持久化 |
+| `commitIndex` | 已知已提交的最大 index | 核心論文列為 volatile; 重啟後須安全重建 |
+| `lastApplied` | 本地已套用最大 index | 核心論文列為 volatile; 與持久應用狀態需一致恢復 |
+| `nextIndex[f]` | Leader 下次向 follower f 傳送的位置 | Leader 的 volatile state |
+| `matchIndex[f]` | 已確認 follower f 複寫到哪裡 | Leader 的 volatile state |
 
 $\mathrm{lastApplied}\le\mathrm{commitIndex}$. 跟隨者擁有某個 log entry, 不代表已知道它 Committed, 更不代表已 Applied.
 
@@ -384,7 +447,7 @@ stateDiagram-v2
     Follower --> Follower: 合法 AppendEntries，重設 timeout
 ```
 
-圖 2.4 - 選舉逾時推進任期, 收到更高任期時退回追隨者. 實作可另加失去多數時主動退位的規則 (成大講義 P62 與 MIT 6.5840 Lecture 6).
+圖 2.6 - 選舉逾時推進任期, 收到更高任期時退回追隨者. 實作可另加失去多數時主動退位的規則 (成大講義 P62 與 MIT 6.5840 Lecture 6).
 
 收到 `RequestVote` 時, 投票者先檢查任期, 再看自己在該任期是否還能投給這位候選者. 最後比兩邊的日誌尾端. 先比最後一筆的任期 `lastLogTerm`, 任期相同才比位置 `lastLogIndex`.
 
@@ -416,7 +479,7 @@ Follower 的處理順序:
 4. 保存修改後才回成功. 若 leaderCommit 較大, 提交上限取 `min(leaderCommit, 本次確認匹配的最後 index)`. 空 entries 時該 index 是 `prevLogIndex`. 只向前更新本機 commitIndex.
 5. 依 index 順序將尚未套用, 且不超過 commitIndex 的 entry Applied.
 
-Empty entries 的 heartbeat 仍須做前綴檢查, 不能為了"只是心跳"而無條件回成功. 若已匹配 entries, 重送不應無條件刪掉後綴. 只有真正衝突才截斷.
+Empty entries 的 heartbeat 仍須做前綴檢查, 不能為了 "只是心跳" 而無條件回成功. 若已匹配 entries, 重送不應無條件刪掉後綴. 只有真正衝突才截斷.
 
 Leader 收到拒絕後, 調整 nextIndex, 回退尋找共同前綴. 收到成功後更新 matchIndex 與 nextIndex. 工程實作可回傳 conflict hint 減少 RPC, 但正確性仍依前綴匹配規則.
 
@@ -428,7 +491,7 @@ Leader 找某個 index k, 滿足:
 - 至少有多數投票者保存到 k. Leader 以自己的日誌和各 Follower 已回覆的 `matchIndex` 計算.
 - `log[k].term == currentTerm`.
 
-滿足時可將 commitIndex 推至 k. 它之前的連續前綴也隨之提交. 當前任期以外的 entry 不能只靠"現在看起來在多數"直接套用同樣計票規則. 應讓當前任期 entry 提交後間接涵蓋.
+滿足時可將 commitIndex 推至 k. 它之前的連續前綴也隨之提交. 當前任期以外的 entry 不能只靠 "現在看起來在多數" 直接套用同樣計票規則. 應讓當前任期 entry 提交後間接涵蓋.
 
 若應用狀態有持久副作用, lastApplied 與狀態儲存必須能一起正確恢復. 不能因論文將 lastApplied 列為 volatile, 就在重啟後把已落盤的非冪等操作全部再執行一次.
 
@@ -444,7 +507,7 @@ Leader 找某個 index k, 滿足:
 
 此處 X 能被覆蓋是因為它沒有 Committed. 若 X 已在正確 quorum 下提交, 後續選舉與日誌規則必須阻止缺少它的 Leader 當選, 不能把任意落後副本的內容提升為權威.
 
-### 11.7 為什麼舊 Term 的"多數"還不夠?
+### 11.7 為什麼舊 Term 的 "多數" 還不夠?
 
 假設五台節點 S1–S5 共有日誌位置 1, 多數為 $q=3$. 追蹤位置 2 在四次選舉中的變化. [Raft 論文 Figure 8](https://raft.github.io/raft.pdf)
 
@@ -490,7 +553,7 @@ Leader 找某個 index k, 滿足:
 
 ## 13. 當應用把命令交給複寫服務
 
-講義 P61 用 Spanner 說明穩定 Leader 的價值. P62 的 Raft 案例 etcd 另有非投票成員, 可先趕上日誌, 再按配置規則升為投票成員. 這說明"持有日誌"與"能在 quorum 計一票"是兩項權限, 也與 Basic Paxos 的 Learner 概念有所差異. [etcd v3.6 Learner 設計](https://etcd.io/docs/v3.6/learning/design-learner/)
+講義 P61 用 Spanner 說明穩定 Leader 的價值. P62 的 Raft 案例 etcd 另有非投票成員, 可先趕上日誌, 再按配置規則升為投票成員. 這說明 "持有日誌" 與 "能在 quorum 計一票" 是兩項權限, 也與 Basic Paxos 的 Learner 概念有所差異. [etcd v3.6 Learner 設計](https://etcd.io/docs/v3.6/learning/design-learner/)
 
 回到開頭的訂票服務, 複寫層排好預訂命令, 應用仍須在執行時檢查庫存, 保存重試識別碼, 並約定讀取的保證. 同樣的分工可做成提供設定版本及工作註冊的服務. [Chapter 03](03-zookeeper.md) 會用 ZooKeeper 的 ZAB 看應用如何在有序更新之上建立更高階的協調功能.
 
@@ -559,17 +622,17 @@ A Raft leader in term 4 observes that an entry from term 2 is stored on a majori
 
 | 講義 | 主題 | 算例與圖解 |
 | --- | --- | --- |
-| P41–P49 | 部分故障, 觀測, 共識保證 | 500 ms 兩種相同觀測 |
-| P50–P58 | 角色, 多數相交, 持久歷史 | 圖 2.1, 10/A 到 Applied |
-| P59–P60 | 拒絕與歷史值採用 | 圖 2.2, 10/X 與 20/Y 分支 |
-| P61 | 穩定 Leader 與日誌位置 | 三個 slot 與兩個 Ballot |
-| P62 | 選舉限制, 前綴與提交 | 圖 2.3–2.4, index 8 與五節點反例 |
+| P41–P49 | 部分故障, 非同步觀測, FLP 與雙價狀態 | 圖 2.1a–2.1b, 500 ms 觀測與三節點平手僵局 |
+| P50–P58 | 角色分工, Learner 擴展, 生命週期與 Happy Path | 圖 2.2a–2.3c, 10/A 到 Applied 與 5/25 節點擴展 |
+| P59–P60 | 多 Proposer 競爭拒絕與 Value Adoption | 圖 2.4a–2.4c, 10/X 阻斷與 20/X 強制沿用 |
+| P61 | 穩定 Leader 與 Multi-Paxos 日誌位置 | 三個 slot 與兩個 Ballot |
+| P62 | Raft 選舉限制, 前綴與舊 Term 提交 | 圖 2.5–2.6, index 8 與五節點 Figure 8 反例 |
 
 | 來源 | 本章定位 |
 | --- | --- |
 | 延伸補充: 原文書 | van Steen, Tanenbaum, Distributed Systems, 4.03x; PDF P305–P306, P491–P506. [作者頁](https://www.distributed-systems.net/index.php/books/ds4/); 版本差異見 [教材紀錄](../reference/README.md) |
 | 原始論文 | Lamport, [Paxos Made Simple](https://lamport.azurewebsites.net/pubs/paxos-simple.pdf), 2001, §2–§3; [The Part-Time Parliament](https://lamport.azurewebsites.net/pubs/lamport-paxos.pdf), 1998, 作者提供的歷史論文 |
 | 原始論文 | Fischer, Lynch, Paterson, [Impossibility of Distributed Consensus with One Faulty Process](https://groups.csail.mit.edu/tds/papers/Lynch/jacm85.pdf), JACM 1985, pp.374–382 |
-| 原始論文 | Ongaro, Ousterhout, [In Search of an Understandable Consensus Algorithm (Extended Version) ](https://raft.github.io/raft.pdf), 2014, Figure 2, Figure 8, §5–§8 |
+| 原始論文 | Ongaro, Ousterhout, [In Search of an Understandable Consensus Algorithm (Extended Version)](https://raft.github.io/raft.pdf), 2014, Figure 2, Figure 8, §5–§8 |
 | 官方文件 | [Raft 官方資源](https://raft.github.io/), [etcd v3.6 Learner 設計](https://etcd.io/docs/v3.6/learning/design-learner/), [ZooKeeper Internals](https://zookeeper.apache.org/doc/current/zookeeperInternals.html); 只引用角色與架構關係 |
 | 大學教材 | [MIT 6.5840 Lecture 6 — RSM and Raft](https://pdos.csail.mit.edu/6.824/notes/l-raft.txt), 狀態機, 選舉與正常寫入的教學順序 |
