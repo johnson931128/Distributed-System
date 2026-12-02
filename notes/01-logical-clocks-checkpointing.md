@@ -361,7 +361,7 @@ flowchart TD
 
 ### 6.4 正確性的核心理由
 
-對任一 channel $P_i$→$P_j$, 考慮訊息 m:
+對任一 channel $P_i \to P_j$, 考慮訊息 m:
 
 - 若 send(m) 在 $P_i$ 記錄前, Marker 排在 m 後. 若 $P_j$ 在記錄前收到 m, 接收事件已納入本地截面. 若在記錄後收到, 則因 FIFO 必先於 Marker 到達, 會進入 $SC_{ij}$.
 - 若 send(m) 在 $P_i$ 記錄後, Marker 必先於 m 送出, 故 $P_j$ 不會把 m 當成記錄前的訊息: 首次 Marker 會先使它記錄 LS, 或既有錄製已被該 Marker 關閉.
@@ -378,13 +378,13 @@ flowchart TD
 
 ### 6.6 快照不一定在某個實體瞬間出現過
 
-各程序在不同時間記錄狀態, 原始執行中未必有某一瞬間剛好長成那份快照 (Non-physical occurrence). 然而講義 P34 指出 **置換性質 (Permutation Property)**: 若快照啟動時系統處於初始全域狀態 $S_i$, 快照終止時處於狀態 $S_t$, 則只要在保留因果順序的前提下將從 $S_i$ 到 $S_t$ 的並行事件重排為兩段合法序列 $\mathrm{seq}_1$ 與 $\mathrm{seq}_2$, 所記錄的快照狀態 $S^*$ 必然滿足可達性:
+各程序在不同時間記錄狀態, 原始執行中未必有某一瞬間剛好長成那份快照 (Non-physical occurrence). 然而講義 P34 指出 **置換性質 (Permutation Property)**: 若快照啟動時系統處於初始全域狀態 $S_i$, 快照終止時處於狀態 $S_t$, 則只要在保留因果順序的前提下將從 $S_i$ 到 $S_t$ 的並行事件重排為兩段合法序列 $\mathrm{seq}_1$ 與 $\mathrm{seq}_2$, 所記錄的快照狀態 $S^{\ast}$ 必然滿足可達性:
 
 $$
-S_i \xrightarrow{\mathrm{seq}_1} S^* \xrightarrow{\mathrm{seq}_2} S_t
+S_i \xrightarrow{\mathrm{seq}_1} S^{\ast} \xrightarrow{\mathrm{seq}_2} S_t
 $$
 
-也就是說, $S^*$ 代表系統執行歷史中一條完全合法的平行時間線狀態. **穩定性質 (Stable Property)** 一旦為真就不再變假, 例如在適當封閉模型內的死結 (Deadlock) 或全域終止. 若它在 $S_i$ 開始前已成立, 沿可達路徑在 $S^*$ 中必然成立; 若快照判定 $S^*$ 成立, 依可達性亦可推出終止狀態 $S_t$ 時仍然成立. 普通餘額條件可能先真後假, 不能套用同一結論. 偵測 "目前沒人在運算" 也不夠: 若尚有在途工作訊息, 系統未必終止.
+也就是說, $S^{\ast}$ 代表系統執行歷史中一條完全合法的平行時間線狀態. **穩定性質 (Stable Property)** 一旦為真就不再變假, 例如在適當封閉模型內的死結 (Deadlock) 或全域終止. 若它在 $S_i$ 開始前已成立, 沿可達路徑在 $S^{\ast}$ 中必然成立; 若快照判定 $S^{\ast}$ 成立, 依可達性亦可推出終止狀態 $S_t$ 時仍然成立. 普通餘額條件可能先真後假, 不能套用同一結論. 偵測 "目前沒人在運算" 也不夠: 若尚有在途工作訊息, 系統未必終止.
 
 ## 7. Checkpoint, Rollback 與 Z-Cycle
 
