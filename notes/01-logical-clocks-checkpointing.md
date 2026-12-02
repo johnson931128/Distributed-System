@@ -53,6 +53,10 @@ receive(m, t) at P_i:
 
 ### 3.2 講義 P24 的完整核算
 
+![Lamport Clock 三程序事件時間軸與訊息時間戳範例](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch01-lamport-example.png)
+
+圖 1.1a - 講義 P24 的 Lamport Clock 時間軸範例. 虛線箭頭標示訊息所夾帶的傳送時間戳 (`2`, `4`, `7`, `9`), 接收端依據 $\max(C_i, C_{\mathrm{msg}}) + 1$ 更新本地計數器 (成大講義 P24).
+
 下表依圖中箭頭重建. P1→P2 傳送值 2, P2→P3 傳送值 4, P3→P1 傳送值 7, P1→P2 傳送值 9. 橫列只展示各程序本地事件順序, 不將不同程序的同欄視為同時.
 
 | 程序 | 由左至右的本地事件與 timestamp |
@@ -85,15 +89,33 @@ sequenceDiagram
     Note over P2: 本地 5 跳至 10
 ```
 
-圖 1.1 - P24 的四條訊息. 箭頭旁是傳送時間戳, 接收欄另算 $\max+1$. 各程序沒有通訊的事件以本地順序為準 (成大講義 P23–P24).
+圖 1.1b - P24 的四條訊息時序對照. 箭頭旁是傳送時間戳, 接收欄另算 $\max+1$. 各程序沒有通訊的事件以本地順序為準 (成大講義 P23–P24).
 
-### 3.3 為何滿足 Clock Condition?
+### 3.3 Clock Consistency Condition 與 Strong Consistency 的本質差異
 
-同一程序的事件都遞增, 故保留本地先後. 接收時取最大值再加一, 故接收必大於傳送. 任一因果路徑都是這兩種邊串接, 整數 $<$ 具有傳遞性, 因此 $a\to b\implies L(a)<L(b)$.
+要嚴格評估一套邏輯時鐘究竟能回答哪些因果問題, 講義 P22 定義了兩個強度截然不同的條件 (對應歷史集合 $H$ 到時間域 $T$ 的映射 $C: H \to T$):
 
-時鐘較小只表示數字順序. 例如 P1, P2 從未聯絡, 各自計數. P1 的第 2 個事件和 P2 的第 3 個事件雖然有 $2<3$, 仍互為並行.
+> **Clock consistency condition**: For two events $e_i$ and $e_j$, $e_i \to e_j \Rightarrow C(e_i) < C(e_j)$.
+>
+> **Strong consistency**: When $e_i \to e_j \Leftrightarrow C(e_i) < C(e_j)$, the system of clocks is said to be strongly consistent.
 
-為取得全序, 可將事件標為 $(L_i,\mathrm{process\_id})$ 並採字典序: 先比計數器, 再比唯一程序 ID. 這只會替並行事件補上固定順序, 沒有增加因果資訊.
+同一程序的事件都遞增, 故保留本地先後; 接收時先取 $\max(C_i, C_{\mathrm{msg}})$ 再加 1, 故接收必嚴格大於傳送. 任一因果路徑都是這兩種邊串接而成, 加上整數 $<$ 具備傳遞性, 因此 Lamport Clock 必然滿足單向的 **時鐘一致性條件 (Clock Consistency Condition)**:
+
+$$
+e_i \to e_j \implies C(e_i) < C(e_j)
+$$
+
+但 Lamport Clock **不滿足強一致性 (Strong Consistency)**, 因為反方向推論不成立:
+
+> **Limitation**: Provides total ordering with a tie-breaking mechanism $(h, i)$, but lacks strong consistency since $C(e_i) < C(e_j)$ does not imply $e_i \to e_j$.
+
+把這個反例直接放到剛才核算完的 P24 時間軸上就能一目了然:
+
+- **同圖並行反例**: 觀察 P1 的第 3 個事件 (`local 3`, $L=3$) 與 P2 的第 3 個事件 (`send 4`, $L=4$). 兩者的整數時間戳滿足 $3 < 4$, 然而 P1 在送出 `2` 之後沒有任何訊息抵達 P2 的 `send 4` 之前, P2 也沒有訊息抵達 P1 的 `local 3` 之前. 因此兩者實為並行事件 ($e_1^3 \parallel e_2^3$), 證明 $C(e_i) < C(e_j) \not\Rightarrow e_i \to e_j$.
+- **逆否命題的唯一保證**: 由 $e_i \to e_j \Rightarrow C(e_i) < C(e_j)$ 取逆否命題, 可得 $C(e_i) \ge C(e_j) \Rightarrow e_i \not\to e_j$. 換言之, 看到 $L(a) = 3 < 4 = L(b)$ 時, 我們 **不能** 斷定 $a$ 導致 $b$, 但 **可以確定** $b$ 絕不可能導致 $a$.
+- **獨立程序對照**: 若 P1 與 P2 從未聯絡, 各自獨立執行本地事件, P1 的第 2 個事件與 P2 的第 3 個事件同樣滿足 $2 < 3$, 依然互為並行.
+
+為了替所有事件建立全域全序, Lamport Clock 可將事件標為二元組 $(h, i) = (L_i, \mathrm{process\_id})$ 並採字典序打破平手: 先比較計數器 $h$, 若相等再比較唯一的程序編號 $i$. 必須特別留意, 這個 tie-breaking 機制只會替原本無關的並行事件補上一個大家一致的固定排序 (例如排程或決定資源鎖優先權), 並不會憑空創造新的因果關係, 也無法分辨兩個事件究竟是 "真的有因果" 還是 "只是被字典序排在前面".
 
 ### 3.4 故障與實作邊界
 
@@ -126,6 +148,10 @@ receive(message_vector W) at P_i:
 
 ### 4.2 講義 P26 的向量時間軸
 
+![Vector Clock 三程序事件向量時間軸範例](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch01-vector-clock-example.png)
+
+圖 1.2a - 講義 P26 的 Vector Clock 時間軸範例. 沿用 P24 相同的四條訊息箭頭, 每個事件改以三維向量 $[v_1, v_2, v_3]$ 記錄該程序已知的各節點最新邏輯進度 (成大講義 P26).
+
 沿用 P24 的四條訊息箭頭, 這次維度固定為 $[P_1,P_2,P_3]$:
 
 | 程序 | 由左至右的事件向量 |
@@ -157,11 +183,11 @@ sequenceDiagram
     Note over P2: receive [5,5,4]
 ```
 
-圖 1.2 - 把圖 1.1 的同四條訊息換成向量, P3 的狀態現在可沿訊息抵達 P1. 圖省略 P2 最後的 local $[5,6,4]$, 跨欄的垂直位置只是一個可行交錯 (成大講義 P25–P26).
+圖 1.2b - 把圖 1.1b 的同四條訊息換成向量, P3 的狀態現在可沿訊息抵達 P1. 圖省略 P2 最後的 local $[5,6,4]$, 跨欄的垂直位置只是一個可行交錯 (成大講義 P25–P26).
 
 ### 4.3 比較規則與可核算例子
 
-對同維度向量 X, Y:
+對同維度向量 $X, Y$:
 
 - $X\le Y$: 每個分量都滿足 $X[k]\le Y[k]$.
 - $X<Y$: $X\le Y$ 且 $X\ne Y$. 不要求每個分量都嚴格小於.
@@ -169,15 +195,15 @@ sequenceDiagram
 
 講義 P27: $[2,1,0]<[2,2,0]$, 因為所有分量不大於, 第二分量嚴格較小; $[2,1,0]\parallel[1,2,0]$, 因為第一分量前者大, 第二分量後者大.
 
-回到完整時間軸: P1 的 local $[3,0,0]$ 與 P2 的 send $[2,3,0]$ 不可比較, 因此並行; P2 的 send $[2,3,0]<[4,3,4]$ (P1 的 recv), 存在 P2→P3→P1 的因果路徑.
+回到 P26 的完整時間軸, 直接與 P24 的 Lamport 反例對照: P1 的 local $[3,0,0]$ (Lamport 值 3) 與 P2 的 send $[2,3,0]$ (Lamport 值 4) 在向量比較下第一分量 $3 > 2$ 但第二分量 $0 < 3$, 彼此不可比較, 立刻精準辨識為並行 ($[3,0,0] \parallel [2,3,0]$). 相對地, P2 的 send $[2,3,0]$ 與 P1 的 recv $[4,3,4]$ 滿足 $[2,3,0] < [4,3,4]$, 精準對應 P2→P3→P1 的因果路徑.
 
-在這個模型中, $a\to b$ 當且僅當 $V(a)<V(b)$. 若 $a$ 是 $P_i$ 的第 $k$ 個事件, 任何知道 $a$ 的後續事件, 向量第 $i$ 格至少是 $k$. 這一格只會經由本地事件或訊息傳遞變大, 因此從其他程序看到第 $i$ 格已達 $k$, 也能反推出該事件的因果歷史已包含 $a$.
+在這個模型中, $a\to b$ 當且僅當 $V(a)<V(b)$ (**Strong Consistency**). 若 $a$ 是 $P_i$ 的第 $k$ 個事件, 任何知道 $a$ 的後續事件, 向量第 $i$ 格至少是 $k$. 這一格只會經由本地事件或訊息傳遞變大, 因此從其他程序看到第 $i$ 格已達 $k$, 也能反推出該事件的因果歷史已包含 $a$.
 
 | 比較面向 | Lamport Clock | Vector Clock |
 | --- | --- | --- |
 | 表示 | 一個非負整數 | N 個計數器 |
-| 因果推論 | $a\to b$ 可推出數字遞增; 反向不成立 | 在完整事件模型下, 向量嚴格偏序與因果等價 |
-| 並行辨識 | 不同數值也可能並行, 無法僅靠兩個時間戳 判定 | 分量不可比較即並行 |
+| 因果推論 | $a\to b$ 可推出數字遞增; 反向不成立 (僅 Clock Consistency) | 在完整事件模型下, 向量嚴格偏序與因果等價 (Strong Consistency) |
+| 並行辨識 | 不同數值也可能並行, 無法僅靠兩個時間戳判定 | 分量不可比較即並行 |
 | 全序 | 可用程序 ID 打破平手 | 自然保留偏序; 要全序仍需額外規則 |
 | 網路與 CPU 成本 | 每訊息 $O(1)$, 更新 $O(1)$ | 每訊息 $O(N)$, 合併 $O(N)$ |
 | 成員變動 | ID/重啟編號仍需管理 | 維度, 退休 ID, 歷史壓縮均需額外協定 |
@@ -192,9 +218,18 @@ Amazon Dynamo 在 2007 年論文的設計中, 用向量時鐘追蹤物件版本.
 
 回到轉帳例子. 若 A 已扣款, B 還沒入帳, 兩個餘額加起來少 50 元. 要解釋這份觀測, 得把 50 元記在 A→B 的通道. 全域狀態 (Global State) 因此包含各程序的本地狀態 $LS_i$ 和各有向通道的狀態 $SC_{ij}$, 合寫為 $GS=(\{LS_i\},\{SC_{ij}\})$. 傳送已納入, 接收尚未納入的轉帳指令, 是在途訊息 (In-transit Message).
 
-**截面 (Cut)** 在每個程序選擇一個本地事件前綴. 截面內是 PAST, 之後是 FUTURE. **一致截面 (Consistent Cut)** 必須對因果前驅封閉: 若 `b` 在 Cut 內且 $a\to b$, 則 a 也必須在內.
+**截面 (Cut)** 在每個程序選擇一個本地事件前綴. 截面內是 PAST, 之後是 FUTURE. **一致截面 (Consistent Cut)** 必須對因果前驅封閉: 若 `b` 在 Cut 內且 $a\to b$, 則 `a` 也必須在內. 講義 P29 以互斥或 $\oplus$ 給出兩個一致性條件與直覺定義:
 
-對一次可靠, 非重複訊息傳遞, P29 的 C1/C2 可改寫為下表:
+> **Intuition**: A consistent cut ensures that if a message is received in the past, its corresponding send event must also be in the past (it cannot be received from the future).
+
+$$
+\begin{aligned}
+C1 &: \mathrm{send}(m_{ij}) \in LS_i \implies m_{ij} \in SC_{ij} \oplus \mathrm{rec}(m_{ij}) \in LS_j \\
+C2 &: \mathrm{send}(m_{ij}) \notin LS_i \implies m_{ij} \notin SC_{ij} \land \mathrm{rec}(m_{ij}) \notin LS_j
+\end{aligned}
+$$
+
+對一次可靠, 非重複訊息傳遞, P29 的 $C1$ / $C2$ 可改寫為下表:
 
 | send 在 Cut 內? | receive 在 Cut 內? | Channel State | 判定 |
 | --- | --- | --- | --- |
@@ -207,7 +242,11 @@ Amazon Dynamo 在 2007 年論文的設計中, 用向量時鐘追蹤物件版本.
 
 ### 5.2 一致與不一致的具體截面
 
-P1 的事件依序為 `a=send(m)`, `b=local`; P2 依序為 `c=local`, `d=recv(m)`.
+![一致截面 C2 與不一致截面 C1 比較示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch01-cuts-example.png)
+
+圖 1.3a - 講義 P30 的截面範例. 紅色截面 $C_1$ 切在 $e_1^2$ 之前卻包含 $e_2^2$, 使 $m_1$ 從 FUTURE 流入 PAST (違反 $C2$); 藍色截面 $C_2$ 包含 $e_1^3$ 而排除 $e_2^3$, 屬於一致截面, 但 $m_4$ 必須收錄在通道狀態中以滿足 $C1$ (成大講義 P30).
+
+再用一個精簡的雙程序模型對照三種可能位置: P1 的事件依序為 `a=send(m)`, `b=local`; P2 依序為 `c=local`, `d=recv(m)`.
 
 ```text
 P1: ---- a:send(m) -------- b:local -------->
@@ -220,9 +259,9 @@ Cut Y = (P1 到 a 之前，P2 到 d)：有 recv 無 send，不合法。
 Cut Z = (P1 到 b，P2 到 d)：send、recv 都已包含，合法。
 ```
 
-講義 P30 的 C1 屬 Cut Y, m1 從 FUTURE 進入 PAST; C2 為一致截面, 但 m4 的 send 已包含, receive 尚未包含, 故 channel state 必須記錄 m4.
+講義 P30 的 $C_1$ 屬 Cut Y, $m_1$ 從 FUTURE 進入 PAST; $C_2$ 為一致截面 (屬 Cut X), $m_4$ 的 send ($e_1^3$) 已包含, receive ($e_2^3$) 尚未包含, 故 channel state 必須記錄 $m_4$.
 
-圖 1.3 - 同一則 m 在三種截面的位置. X 保留傳送但尚未接收, Y 讓接收失去來源, Z 保留兩者 (成大講義 P29–P30).
+圖 1.3b - 同一則 `m` 在三種截面的位置. X 保留傳送但尚未接收, Y 讓接收失去來源, Z 保留兩者 (成大講義 P29–P30).
 
 ### 5.3 為何不能只同時向所有節點詢問?
 
@@ -230,9 +269,17 @@ Cut Z = (P1 到 b，P2 到 d)：send、recv 都已包含，合法。
 
 ## 6. Chandy–Lamport Distributed Snapshot
 
-### 6.1 典型版本的前提
+### 6.1 Marker 的時間邊界直覺與典型前提
 
-**分散式快照 (Distributed Snapshot)** 要在正常運算繼續時, 取得一個邏輯一致的全域狀態. 要讓 Marker 正確劃分每條通道, 需要三個條件.
+**分散式快照 (Distributed Snapshot)** 要在正常運算繼續時, 取得一個邏輯一致的全域狀態. 講義 P31 用三個面向總結 **邊界標記 (Marker)** 在每一條有向通道上的核心角色:
+
+> **Time boundary**: A marker acts as a boundary separating the past from the future for a specific channel.
+>
+> **Domino effect**: Upon receiving a marker for the first time, a process must immediately freeze its past, record its local state, and broadcast markers to its neighbors.
+>
+> **Capturing transit messages**: Any standard message received after recording the local state but before receiving the marker on that specific channel is precisely the data in transit.
+
+要讓 Marker 精準切出每條通道的 PAST / FUTURE 邊界, 演算法仰賴三個前提:
 
 - 有向 channel 可靠, **先進先出 (First-In, First-Out, FIFO)**, 傳送的訊息最終到達.
 - 參與節點在此次 Snapshot 期間不故障. 每個需要參與的程序均可由啟動者沿 channel 到達.
@@ -242,9 +289,13 @@ Snapshot 不要求全域暫停. 只有本地記錄與發 Marker 的必要順序�
 
 ### 6.2 講義 P33: 轉帳 50 元的完整推演
 
+![Chandy-Lamport 演算法 50 元轉帳快照推演圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch01-chandy-lamport-example.png)
+
+圖 1.4a - 講義 P33 的 Chandy-Lamport 轉帳範例. B 啟動快照凍結 $LS_B = 200$ 並送出 Marker; 在該 Marker 抵達 A 前 A 已送出 50 元, 導致該筆轉帳在 B 凍結本地狀態之後, 收到 A 回傳 Marker 之前抵達 B, 因而被完整記錄進 $SC_{A\to B} = \{50\}$ (成大講義 P33).
+
 初始 A 有 500 元, B 有 200 元. 一次傳送代表 A 扣款 50. 一次接收代表 B 入帳 50. 假設 A→B, B→A 各為 FIFO channel, 本例無其他轉帳.
 
-B 啟動快照時, 先把自己的餘額記下, 再送出邊界標記 (Marker) 給 A. 從這一刻起, B 暫時把 A 寄來的轉帳也抄到通道紀錄. 若 A 發回標記, B 就能關閉紀錄, 因為 FIFO 讓 A 在邊界前送出的轉帳先於標記到達.
+B 啟動快照時, 先把自己的餘額記下 ($LS_B = 200$), 再送出 Marker 給 A. 從這一刻起, B 開始將 A→B 通道上新收到的轉帳抄錄進通道狀態 $SC_{A\to B}$. 由於 A 在收到 B 的 Marker 之前就已扣款 50 並送出, 等 A 收到 Marker 時本地餘額已變為 $LS_A = 450$, 隨後 A 沿 A→B 送出 Marker. 因為 A→B 滿足 FIFO, 該筆 50 元轉帳必定早於 A 的 Marker 抵達 B, 因此 B 在關閉錄製前精準捕獲這筆在途金額.
 
 ```mermaid
 sequenceDiagram
@@ -261,7 +312,7 @@ sequenceDiagram
     Note over B: 關閉 SC_AB，內容為 Transfer 50
 ```
 
-圖 1.4 - B 先記餘額並送出標記, 轉帳在反方向先到 B, B 因此把 50 元記入通道. 圖的 B→A 箭頭標示標記抵達時點 (成大講義 P33).
+圖 1.4b - B 先記餘額並送出標記, 轉帳在反方向先到 B, B 因此把 50 元記入通道. 圖的 B→A 箭頭標示標記抵達時點 (成大講義 P33).
 
 | 步驟 | 事件 | 實際餘額 A/B | 快照錄製結果 |
 | --- | --- | --- | --- |
@@ -272,11 +323,19 @@ sequenceDiagram
 | 4 | A 收到 B 的 Marker | 450/250 | $LS_A=450$; $SC_{BA}=\varnothing$; 送 Marker |
 | 5 | B 收到 A 的 Marker | 450/250 | $SC_{AB}$ 關閉 |
 
-A 的快照餘額為 450 元, B 的為 200 元, 通道另有 50 元, 合計 $450+200+50=700$. 若把 B 的快照餘額換成入帳後的 250 元, 同一筆 50 元就會在餘額與通道各算一次.
+A 的快照餘額為 450 元, B 的為 200 元, 通道另有 50 元, 合計 $450+200+50=700$, 系統總財富守恆. 若把 B 的快照餘額換成入帳後的 250 元, 同一筆 50 元就會在餘額與通道各算一次; 反之若漏掉通道紀錄, 50 元就會憑空蒸發.
 
 ### 6.3 角色, 狀態與完整規則
 
-每個程序要記下本地狀態 ($LS$), 各輸入通道是否正在記錄, 以及各通道已抄下的訊息 ($SC$). 收到標記 (Marker) 時, 程式用 `recorded` 判斷是否已記過本地狀態. 若允許多個快照同時執行, 每個 Marker 和紀錄都要帶同一份快照的 ID.
+講義 P32 給出 Chandy-Lamport 演算法的兩條標準規則:
+
+> **Marker sending rule** ($P_i$): $P_i$ records its state and for each outgoing channel $C$ on which a marker has not been sent, $P_i$ sends a marker along $C$ before it sends further messages along $C$.
+>
+> **Marker receiving rule** ($P_j$ on receiving marker along $C$):
+> - If $P_j$ has not recorded its state: record the state of $C$ as empty, then follow the Marker Sending Rule.
+> - Else: record the state of $C$ as the set of messages received along $C$ after $P_j$'s state was recorded and before $P_j$ received the marker along $C$.
+
+實作時每個程序要記下本地狀態 ($LS$), 各輸入通道是否正在記錄, 以及各通道已抄下的訊息 ($SC$). 收到 Marker 時, 程式用 `recorded` 判斷是否已記過本地狀態. 若允許多個快照同時執行, 每個 Marker 和紀錄都要帶同一份快照的 ID.
 
 1. **啟動者** 先記錄自己的 LS, 對所有 incoming channel 開始錄製一般訊息, 再在所有 outgoing channel 發 Marker.
 2. **首次收到 Marker 的程序** 先記錄 LS, 將該 Marker 進入的 channel 記為空且已關閉. 對其他 incoming channel 開始錄製, 再對所有 outgoing channel 發 Marker.
@@ -319,9 +378,13 @@ flowchart TD
 
 ### 6.6 快照不一定在某個實體瞬間出現過
 
-各程序在不同時間記錄狀態, 原始執行中未必有某一瞬間剛好長成那份快照. 只要在保留因果順序的前提下重排並行事件, 就能得到一條合法的執行, 其中這份快照位於啟動與完成之間.
+各程序在不同時間記錄狀態, 原始執行中未必有某一瞬間剛好長成那份快照 (Non-physical occurrence). 然而講義 P34 指出 **置換性質 (Permutation Property)**: 若快照啟動時系統處於初始全域狀態 $S_i$, 快照終止時處於狀態 $S_t$, 則只要在保留因果順序的前提下將從 $S_i$ 到 $S_t$ 的並行事件重排為兩段合法序列 $\mathrm{seq}_1$ 與 $\mathrm{seq}_2$, 所記錄的快照狀態 $S^*$ 必然滿足可達性:
 
-**穩定性質 (Stable Property)** 一旦為真就不再變假, 例如在適當封閉模型內的全域終止. 若它在開始前已成立, 快照也成立. 若快照判定成立, 依可達性可推出結束時成立. 普通餘額條件可能先真後假, 不能套用同一結論. 偵測"目前沒人在運算"也不夠: 若尚有在途工作訊息, 系統未必終止.
+$$
+S_i \xrightarrow{\mathrm{seq}_1} S^* \xrightarrow{\mathrm{seq}_2} S_t
+$$
+
+也就是說, $S^*$ 代表系統執行歷史中一條完全合法的平行時間線狀態. **穩定性質 (Stable Property)** 一旦為真就不再變假, 例如在適當封閉模型內的死結 (Deadlock) 或全域終止. 若它在 $S_i$ 開始前已成立, 沿可達路徑在 $S^*$ 中必然成立; 若快照判定 $S^*$ 成立, 依可達性亦可推出終止狀態 $S_t$ 時仍然成立. 普通餘額條件可能先真後假, 不能套用同一結論. 偵測 "目前沒人在運算" 也不夠: 若尚有在途工作訊息, 系統未必終止.
 
 ## 7. Checkpoint, Rollback 與 Z-Cycle
 
@@ -339,6 +402,10 @@ flowchart TD
 | 用途 | 除錯, 終止/死結偵測, 回復基礎 | 程序復原 | 分散式故障復原 |
 
 ### 7.2 講義 P36–P39: 逐步重建依賴
+
+![三程序獨立檢查點時間軸與跨邊界訊息範例](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch01-checkpoint-timeline.png)
+
+圖 1.6a - 講義 P36 的三程序獨立檢查點範例. 訊息 $m_1$ 與 $m_2$ 跨越了檢查點邊界, 構成嚴格的組合限制 (成大講義 P36).
 
 P36–P39 的例子有三個程序. 令 $C_{i,0}$ 為各程序的初始檢查點, 並沿發送和接收的位置找出哪些檢查點不能配在一起.
 
@@ -366,6 +433,12 @@ C1,1 因而是此次已保存歷史中的無用 checkpoint. 未來若只新增�
 
 ### 7.3 Z-Path 的精確條件
 
+![Z-Cycle 陷阱示意圖顯示 C1,1 為何永遠無法納入一致快照](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch01-z-cycle-trap.png)
+
+圖 1.6b - 講義 P37 的 Z-Cycle 陷阱圖解. $C_{1,1}$ 夾在 $\mathrm{recv}(m_2)$ 與 $\mathrm{send}(m_1)$ 之間, 而 P2 在 $\mathrm{send}(m_2)$ 與 $\mathrm{recv}(m_1)$ 之間沒有任何檢查點, 使 $C_{1,1}$ 無論配對 $C_{2,1}$ 或 $C_{2,2}$ 都會製造孤兒訊息 (成大講義 P37).
+
+> Because there is no checkpoint on $P_2$ between $\mathrm{send}(m_2)$ and $\mathrm{recv}(m_1)$, $C_{1,1}$ is trapped in a Zigzag Cycle. It can NEVER be part of a valid snapshot.
+
 **之字路徑 (Zigzag Path, Z-Path)** 把多筆訊息接成一條檢查點依賴. 第一筆要在起點檢查點之後送出, 最後一筆要在終點檢查點之前收到. 每一站先看前一筆訊息落在哪個檢查點區間, 再看下一筆從哪個區間送出. 送出可以在同一區間或更晚的區間. 在同一區間內, 即使下一筆較早送出, 兩筆仍可接起來, 因為存檔無法把同一區間的事件分開回復.
 
 因此 Z-Path 不一定是 Happens-before 路徑. **之字循環 (Zigzag Cycle, Z-Cycle)** 從一個 checkpoint 出發又回到自己, 表示它無法延伸為一組一致的全域 checkpoint.
@@ -374,7 +447,13 @@ P37 中, 自 C1,1 後送出的 m1 到達 P2; P2 在同一 checkpoint interval �
 
 ### 7.4 課程 R-Graph 與一致集合的選擇
 
-**回滾依賴圖 (Rollback-Dependency Graph, R-Graph)** 在 P38 以 checkpoint 作頂點. 邊 $A\to B$ 表示選 B 時不能同選 A, 必須在 A 所屬程序選更晚 checkpoint. 它不是"A 故障就把 B 還原到 A"的指令.
+**回滾依賴圖 (Rollback-Dependency Graph, R-Graph)** 在 P38 以 checkpoint 作頂點. 邊 $A\to B$ 表示選 B 時不能同選 A, 必須在 A 所屬程序選更晚 checkpoint. 它不是 "A 故障就把 B 還原到 A" 的指令.
+
+> **Rule**: A valid snapshot consists of checkpoints that have NO paths between them in this graph.
+
+![Rollback-Dependency Graph R-Graph 講義範例圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch01-r-graph.png)
+
+圖 1.6c - 講義 P38 的 R-Graph. 實線代表同一程序的順序推進 (如 $C_{1,1} \to C_{1,2}$), 虛線代表跨程序的孤兒訊息限制 ($m_1, m_2, m_3$); 標紅的 $C_{1,1}$ 同時與 $C_{2,1}$ 和 $C_{2,2}$ 存在方向路徑, 無法與 P2 任何存檔相容 (成大講義 P38).
 
 ```mermaid
 flowchart LR
@@ -386,7 +465,7 @@ flowchart LR
     C31 -->|m3| C22
 ```
 
-圖 1.6 - 本地順序與三條跨程序依賴. 沿箭頭可檢查這組候選的直接與傳遞衝突. 一般判定仍須核對可用候選與 Z-Path (成大講義 P38–P39).
+圖 1.6d - 本地順序與三條跨程序依賴對照. 沿箭頭可檢查這組候選的直接與傳遞衝突. 一般判定仍須核對可用候選與 Z-Path (成大講義 P38–P39).
 
 固定 $S=\{C_{1,2}\}$, 依 P39:
 
@@ -398,7 +477,13 @@ flowchart LR
 
 ### 7.5 Recovery Line 與 Domino Effect
 
-**回復線 (Recovery Line)** 是故障條件下可恢復的一組最近一致 checkpoints. 比較"最近"須依各程序的本地順序及可用存檔, 不把所有 k 相加就當成真實時間.
+**回復線 (Recovery Line)** 是故障條件下可恢復的一組最近一致 checkpoints. 比較 "最近" 須依各程序的本地順序及可用存檔, 不把所有 $k$ 相加就當成真實時間.
+
+> **Failure recovery**: We don't just want any snapshot. To minimize lost work, we seek the latest valid consistent global snapshot, known as the Recovery Line.
+
+![P1 故障後觸發級聯回滾與 Recovery Line 示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch01-recovery-line.png)
+
+圖 1.7 - 講義 P40 的級聯回滾與回復線範例. P1 故障後退回 $C_{1,2}$, 使 $m_x$ 成為 P2 在 $C_{2,2}$ 上的孤兒訊息, 迫使 P2 回滾至 $C_{2,1}$, 最終藍色虛線通過 $\{C_{1,2}, C_{2,1}, C_{3,2}\}$ 形成最新合法 Recovery Line (成大講義 P40).
 
 P40 是另一個時間軸: P1 在 C1,2 之後送出 mx, P2 在 C2,2 之前收到; P1 crash 後只能還原到 C1,2, send(mx) 遺失. P2 若保留 C2,2 就成為 orphan, 因此回到 C2,1. 圖中 P3 選 C3,2. 沒有畫出其他訊息依賴, 不能憑空要求 P3 也回到 C3,1.
 
@@ -524,15 +609,15 @@ P rolls back to a checkpoint before sending m, while Q's selected checkpoint inc
 
 | 講義 | 主題 | 算例與圖解 |
 | --- | --- | --- |
-| P18–P24 | 因果邊與整數計數 | 圖 1.1, 四次接收的 max+1 |
-| P25–P27 | 向量保存各來源前綴 | 圖 1.2, 逐分量合併 |
-| P28–P30 | 截面對因果前驅封閉 | 圖 1.3, 比較 X, Y, Z |
-| P31–P34 | FIFO 讓 Marker 界定通道 | 圖 1.4–1.5, 50 元守恆 |
-| P35–P40 | 依賴, 回復線與重播 | 圖 1.6, 三程序與連鎖回滾 |
+| P18–P24 | 因果邊, Clock Consistency 與整數計數 | 圖 1.1a–1.1b, 四次接收的 max+1 與並行反例 |
+| P25–P27 | 向量保存各來源前綴與 Strong Consistency | 圖 1.2a–1.2b, 逐分量合併 |
+| P28–P30 | 截面對因果前驅封閉 ($C1$, $C2$) | 圖 1.3a–1.3b, $C_1$ vs $C_2$ 與 X, Y, Z 比較 |
+| P31–P34 | FIFO 讓 Marker 界定通道與置換性質 | 圖 1.4a–1.5, 50 元守恆 |
+| P35–P40 | Z-Cycle, R-Graph, 回復線與重播 | 圖 1.6a–1.7, 三程序與連鎖回滾 |
 
 | 來源層級 | 來源與本章用途 |
 | --- | --- |
-| 課程講義 |`整包.pdf` P18–P40; 來源與 PDF 頁碼見 [教材核對紀錄](../reference/README.md) |
+| 課程講義 | `整包.pdf` P18–P40; 來源與 PDF 頁碼見 [教材核對紀錄](../reference/README.md) |
 | 延伸補充: 原文書 | van Steen 與 Tanenbaum, Distributed Systems, 4.03x; §5.2, PDF P276–P287; §8.6, PDF P552–P558. [作者頁](https://www.distributed-systems.net/index.php/books/ds4/) |
 | 原始論文 | Lamport, 1978, [Time, Clocks, and the Ordering of Events in a Distributed System](https://lamport.azurewebsites.net/pubs/time-clocks.pdf): 事件偏序與時鐘條件 |
 | 原始論文 | Chandy 與 Lamport, 1985, [Distributed Snapshots: Determining Global States of Distributed Systems](https://lamport.azurewebsites.net/pubs/chandy.pdf): FIFO Snapshot, Marker 與可達性 |
