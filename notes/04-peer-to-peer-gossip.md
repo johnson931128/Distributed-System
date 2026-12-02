@@ -2,9 +2,17 @@
 
 ## 1. 從一個檔案請求看懂 P2P 與 Overlay
 
-全班要下載同一份課程映像檔. 如果每台電腦都向同一台伺服器下載, 伺服器就得把同一份檔案送很多次. 先下載完成的電腦若也能上傳, 就能和來源分攤流量. 這是對等運算 (Peer-to-Peer Computing, P2P) 的做法. SETI@home 也讓參與機器分攤工作, 同時保留中央伺服器分派任務.
+全班要下載同一份課程映像檔. 如果每台電腦都向同一台伺服器下載, 伺服器就得把同一份檔案送很多次. 先下載完成的電腦若也能上傳, 就能和來源分攤流量. 這是對等運算 (Peer-to-Peer Computing, P2P) 的做法: 不再嚴格區分單向請求的 Client 與集中提供的 Server, 而是讓邊緣節點彼此平等協作, 釋放大量閒置 CPU 與儲存資源. 早期代表案例 SETI@home 動員了約 240 萬台志願者個人電腦, 每日處理 35 GB 資料並聚合出 Tflops 級算力, 同時保留中央伺服器負責任務分派 (成大講義 P93).
+
+![Client-Server 與 Peer-to-Peer 覆疊連線架構對照圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-p2p-paradigm.png)
+
+圖 4.1a - 講義 P93 的典範轉移對照. 上半部為傳統 Client-Server 集中式結構, 下半部為對等節點透過 Overlay Connection 直接互連 (成大講義 P93).
 
 A 想下載檔案 K, 但目前只知道怎麼聯絡 B. B 收到查詢後, 用自己的聯絡資訊把查詢轉給 C. 這些由應用程式維護的對等節點 (Peer) 與聯絡關係, 組成覆疊網路 (Overlay Network). A 拿到 C 的位址後, 可以直接向 C 下載, 因此查詢走 A→B→C, 檔案可走 C→A.
+
+![邏輯覆疊網路與底層實體網際網路路由器映射示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-overlay-network.png)
+
+圖 4.1b - 講義 P94 的覆疊網路雙層視角. 上層終端節點看似只需 1 個 Logical Hop (Peer A 到 Peer C), 底層實體 IP 路由實際上必須穿越 R1→R2→R3→R4 多個實體路由器 (成大講義 P94).
 
 ```mermaid
 flowchart LR
@@ -15,9 +23,13 @@ flowchart LR
     R2 -.-> B
 ```
 
-圖 4.1 - 查詢的兩個邏輯跳與第一跳的 IP 路徑. 虛線展開 A→B 的 IP 路徑. 查詢抵達 B 後, 才由 B 選 C 當下一站 (成大講義 P94, P97).
+圖 4.1c - 查詢的兩個邏輯跳與第一跳的 IP 路徑展開. 查詢抵達 B 後, 才由 B 選 C 當下一站 (成大講義 P94, P97).
 
-在 A→B 這一跳, 應用程式只選擇 B 當下一站. 下面的 IP 路由 (IP Routing) 再依 B 的位址把封包交給各台路由器. 因此一個邏輯跳 (Logical Hop) 可能跨多個路由器跳 (Router Hop). 網路中途改道時, 只要 A 還聯絡得到 B, 覆疊網路就能保留 A→B 這條邊.
+在 A→B 這一跳, 應用程式只選擇 B 當下一站. 下面的 IP 路由 (IP Routing) 再依 B 的位址把封包交給各台路由器. 因此一個邏輯跳 (Logical Hop) 可能跨多個路由器跳 (Router Hop). 網路中途改道時, 只要 A 還聯絡得到 B, 覆疊網路就能保留 A→B 這條邊. 這種抽象層次帶來的核心效能代價在講義 P94 中有明確量化:
+
+> **Latency Overhead**: An end-to-end overlay message often traverses multiple logical hops.
+>
+> **Estimated Time**: If a direct physical Internet route takes 50 ms, an overlay route requiring 5 logical hops will take at least 250 ms, highlighting the performance trade-off.
 
 假設 A→B 的單向網路延遲為 12 ms, B 收到後花 3 ms 找到下一個 Peer, B→C 再花 18 ms. 查詢在 $12+3+18=33$ ms 後到達 C. 回覆與下載還要另算. 若像 P94 的例子一樣, 每段都花 50 ms 且必須逐段轉送, 五段就共花 250 ms. 若只量到 A 直連 C 花 50 ms, 還不知道經過 B 的路徑要多久.
 
@@ -25,7 +37,11 @@ flowchart LR
 
 ### 2.1 End System Multicast 的資料路徑
 
-**端系統多播 (End System Multicast, ESM)** 又屬 **應用層多播 (Application-Layer Multicast, ALM)**: 由 peers 複製並轉送串流, 不要求所有跨 ISP routers 提供同一套 IP multicast 支援.
+**端系統多播 (End System Multicast, ESM)** 又屬 **應用層多播 (Application-Layer Multicast, ALM)**: 原生 IP Multicast 需要跨 ISP 路由器全面啟用支援, 實務上常因政策與安全考量受阻; ESM 改由終端 peers 組成邏輯覆疊樹, 在應用層複製並轉送串流, 不須更動底層網際網路路由器.
+
+![End System Multicast 應用層多播樹封包複製示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-esm-multicast.png)
+
+圖 4.2a - 講義 P95 的 ESM 覆疊樹. Source 僅以單播 (Unicast) 將串流送給 Peer A, 再由 Peer A 在應用層複製並轉送給下游的 Peer B 與 Peer C (成大講義 P95).
 
 假設來源 S 各送一份串流給 A, B, 由 A 再各送一份給 C, D. S 的上傳負擔從四份降到兩份, A 多負擔兩份上傳. 若 A 離線, C, D 得找到新的上游才能繼續接收.
 
@@ -37,15 +53,23 @@ flowchart TD
     A -->|轉送相同資料| D[Peer D]
 ```
 
-圖 4.2 - 來源送兩份, A 負責複製下一層的兩份. 每條邊各自透過 IP 路徑傳輸 (成大講義 P95).
+圖 4.2b - 來源送兩份, A 負責複製下一層的兩份. 每條邊各自透過 IP 路徑傳輸 (成大講義 P95).
 
 端點複製讓應用程式可以在既有 IP 網路上部署多播. 如果 A→C 和 S→B 恰好共用一條實體鏈路, 相同串流可能在那條鏈路上傳兩次. 由端點分工可以降低來源壓力, 但接收者的延遲仍會受路徑長度, 轉送和 Peer 的上傳頻寬影響.
 
 ### 2.2 從查詢目錄到鄰居搜尋
 
-在 Napster 的設計中, C 先向中央目錄 (Centralized Catalog) 登記檔名與可連線位址. A 請目錄查檔名, 收到 C 的位址後向 C 下載. 即使目錄暫時失效, 已建立的傳輸仍可繼續, 但新的搜尋可能無法找到 C. 這套設計把"誰有檔案"集中管理, 把檔案流量留在 Peers.
+在 Napster 的設計中, C 先向中央目錄 (Centralized Catalog) 登記檔名與可連線位址. A 請目錄查檔名, 收到 C 的位址後向 C 直接下載. 即使目錄暫時失效, 已建立的傳輸仍可繼續, 但新的搜尋無法找到提供者, 使中央目錄成為單點故障 (Single Point of Failure, SPOF). 這套設計把 "誰有檔案" 集中管理, 把檔案流量留在 Peers.
 
-早期 Gnutella 沒有集中目錄. 節點只知道附近的同伴, 收到第一次見到的查詢, 就把它轉送給鄰居. 這是泛洪 (Flooding). 查詢帶有存活跳數 (Time to Live, TTL), 用完就停止轉送.
+![Napster 集中式目錄查詢與點對點直接傳輸架構圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-napster-catalog.png)
+
+圖 4.2c - 講義 P96 的 Napster 架構. Peer 1 先向中央 Catalog 查詢取得 Peer 2 的 IP, 實際 MP3 檔案傳輸則在 Peer 1 與 Peer 2 之間直接完成 (成大講義 P96).
+
+早期 Gnutella 走向完全去中心化, 沒有任何集中目錄. 節點只知道附近的同伴, 收到第一次見到的查詢, 就透過廣度優先搜尋 (Breadth-First Search, BFS) 把它轉送給鄰居. 這是 **泛洪 (Flooding)**. 查詢帶有存活跳數 (Time to Live, TTL), 用完就停止轉送.
+
+![Gnutella 純去中心化廣度優先泛洪查詢示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-gnutella-flooding.png)
+
+圖 4.2d - 講義 P97 的 Gnutella BFS 泛洪查詢. 來源節點 Src 逐跳 (Hop 1, Hop 2, Hop 3) 向所有鄰居廣播請求直到命中 Target 或耗盡 TTL; 網路規模擴大時容易形成廣播風暴與嚴重壅塞 (成大講義 P97).
 
 Flooding 可用 message ID 去重與 TTL 限制範圍. 例如六節點 A–B, A–C, B–D, C–D, D–E, C–F, A 發 Query q1. 若 D 不辨認 q1, 會把從 B, C 收到的同一查詢重複轉送. 辨認 q1 可減少重複處理, 但仍不能避免每次新 Query 消耗多條邊.
 
@@ -61,7 +85,11 @@ A 用 TTL=1 時, 查詢只到 B 和 C. 即使 E 有檔案, A 也可能得到查�
 
 ### 3.1 Push, Pull 與 Push-pull
 
-由 A 主動把已知更新交給 B 稱為推送 (Push). 由 B 主動向某個同伴詢問自己缺的資料稱為拉取 (Pull). 一次聯絡也可以雙方都比對摘要, 交換各自缺的項目, 稱為推拉交換 (Push-pull). 若 A 一開始就有全部成員的地址, 也能直接寄送 (Direct Mail), 此時約有 $O(N)$ 次發送集中在 A.
+由 A 主動把已知更新交給 B 稱為推送 (Push). 由 B 主動向某個同伴詢問自己缺的資料稱為拉取 (Pull). 一次聯絡也可以雙方都比對摘要, 交換各自缺的項目, 稱為推拉交換 (Push-pull). 若 A 一開始就有全部成員的地址, 也能直接寄送 (Direct Mail), 此時約有 $O(N)$ 次發送集中在 A, 且面對封包遺失或動態成員時不可靠 (P98).
+
+![Gossip 流行病傳播初期 Push 與末期 Pull 機制示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-gossip-push-pull.png)
+
+圖 4.3a - 講義 P102 的 Push 與 Pull 階段對照. 左側 Push Phase 由已感染節點主動送出更新, 初期極具效率但末期易重複傳送; 右側 Pull Phase 由未感染節點主動向隨機對象索取更新, 擅長快速收斂最後殘餘缺口 (成大講義 P102).
 
 ```mermaid
 sequenceDiagram
@@ -77,7 +105,7 @@ sequenceDiagram
     Note over A,C: A、B、C 都取得 u
 ```
 
-圖 4.3 - 同一筆更新可以由持有者先推一輪, 再由缺資料的節點拉取. B 在第 1 輪取得更新, 第 2 輪便能回答 (成大講義 P99, P102–P103).
+圖 4.3b - 同一筆更新可以由持有者先推一輪, 再由缺資料的節點拉取. B 在第 1 輪取得更新, 第 2 輪便能回答 (成大講義 P99, P102–P103).
 
 ### 3.2 每輪有多少人仍缺更新? Push 與 Pull 的完整推導
 
@@ -133,9 +161,21 @@ $$
 
 兩個公式都把輪初的 $S_i$ 視為已知. 真正跑到下一輪時, $S_{i+1}$ 已是隨機結果. 把期望值直接代回非線性公式, 得到的是教材用來比較趨勢的遞迴, 不能當作有限網路逐輪的精確期望.
 
-### 3.3 收斂速度與通訊成本: 為何先 Push 再 Pull?
+### 3.3 收斂速度與通訊成本: 為何初期純 Pull 會造成網路壅塞?
 
-P103 的圖以輪數比較收斂. 下表依教材遞迴, 用相同 $p_0=0.9$ 核算, 保留六位小數:
+只看按輪數繪製的收斂曲線時, 很容易產生 "既然 Pull 每一輪都收斂比較快, 為什麼不全程用 Pull?" 的誤解. 講義 P103 用數學曲線與實務開銷的鮮明反差直接回答這個核心權衡:
+
+![Push 與 Pull 嚴格數學收斂曲線對照圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-gossip-convergence-plot.png)
+
+圖 4.3c - 講義 P103 的數學收斂曲線 ($p_0 = 0.9$). 以通訊輪數 $i$ 為橫軸, Pull 曲線 ($p_i^2$, 藍色) 在整個過程中始終低於 Push 曲線 ($p_i e^{p_i - 1}$, 紅色), 展現更快的二次收斂速度 (成大講義 P103).
+
+> **Mathematical Reality**: By the strict formulas, Pull always converges faster per round. The Pull curve naturally stays below Push at all times.
+>
+> **The Overhead Dilemma**: Round-based math hides actual network costs. If 1 node has data in a 10,000-node network, Pull causes 9,999 blind requests, severely congesting the network.
+>
+> **The Practical Solution**: Push is highly message-efficient early on because only the few infective nodes send data. We switch to Pull later to leverage its quadratic convergence without the massive early-stage penalty.
+
+下表依教材遞迴, 用相同 $p_0=0.9$ 核算, 保留六位小數:
 
 | round i | Push: $p e^{p-1}$ | Pull: $p^2$ |
 | --- | --- | --- |
@@ -147,22 +187,20 @@ P103 的圖以輪數比較收斂. 下表依教材遞迴, 用相同 $p_0=0.9$ 核
 | 5 | 0.144919 | 0.034337 |
 | 6 | 0.061627 | 0.001179 |
 
-對 $0<p<1$, $\ln p<p-1$, 故 $p^2<p e^{p-1}$. 在這組遞迴模型中, Pull 每輪下降較快. 這不是 Pull 的網路成本在所有階段都較小的證明.
+對 $0<p<1$, $\ln p<p-1$, 故 $p^2<p e^{p-1}$. 在純粹以輪數計算的遞迴模型中, Pull 每輪下降確實較快; 然而輪數完全隱藏了 **每一輪實際產生的網路請求數**. 計算真實通訊負擔時, 必須數出該輪由誰主動發起聯絡: Push 由持有者發起 $N(1-p_i)$ 次, Pull 由缺更新者發起 $Np_i$ 次.
 
-輪數只表達更新傳開的速度. 算通訊負擔時, 還要數這一輪有誰會發起聯絡. Push 由持有者發起 $N(1-p_i)$ 次, Pull 由缺更新者發起 $Np_i$ 次.
+固定 $N=10{,}000$, 直接對照傳播初期與末期:
 
-固定 $N=10{,}000$, 比較傳播初期與末期:
-
-| 傳播階段 | Push 每輪發起次數 | Pull 每輪發起次數 | 原因 |
+| 傳播階段 | Push 每輪發起次數 | Pull 每輪發起次數 | 網路實際發生的事 |
 | --- | ---: | ---: | --- |
-| 初期: 1 個 infective, 9,999 個 susceptible ($p_i=0.9999$) | 1 | 9,999 | 大部分 Pull 都詢問尚未更新的節點 |
-| 末期: 9,999 個 infective, 1 個 susceptible ($p_i=0.0001$) | 9,999 | 1 | 大部分 Push 都送給已更新者 |
+| 初期: 1 個 infective, 9,999 個 susceptible ($p_i=0.9999$) | 1 | 9,999 | 9,999 個未更新節點盲目隨機詢問, 99.99% 撞上同樣沒資料的節點, 造成嚴重壅塞 |
+| 末期: 9,999 個 infective, 1 個 susceptible ($p_i=0.0001$) | 9,999 | 1 | 9,999 個已更新節點多半重複推送給已有資料者; 反觀 Pull 僅需 1 次請求即幾乎必中 |
 
-初期唯一的持有者 Push 一次, 選到新節點的機率為 $9999/10000$. 用 Pull 時, 9,999 個節點各有 $1/10000$ 的機率問到持有者. 兩者預期都新增約 1 個節點, 聯絡量卻差近萬倍. 到末期, 唯一缺更新的節點 Pull 一次, 成功機率同樣是 $9999/10000$.
+在初期, 唯一的持有者 Push 1 次, 選到新節點的機率為 $9999/10000$; 改用純 Pull 時, 9,999 個節點各自發出盲目請求 (Blind Requests), 每人只有 $1/10000$ 的機率問到持有者. 兩者這一輪預期都只讓約 1 個新節點取得資料, 網路上的主動訊息量卻相差近一萬倍! 到了末期情勢完全反轉: 僅存 1 個未更新節點時, 純 Push 會發射 9,999 次幾乎全是冗餘的傳送, 而 Pull 只需發起 1 次請求, 成功命中已更新節點的機率高達 $9999/10000$, 並以 $p_{i+1} = p_i^2$ 的二次方速度迅速清零殘餘缺口.
 
-因此可在初期用 Push 避免大量無效查詢, 等大多數節點已有更新後再用 Pull 補尾端. 表中只計發起次數, 完整成本還要加上回覆, 摘要, 重試與傳輸量.
+這正是實務系統普遍採用 **兩階段混合協定 (Hybrid Push-then-Pull)** 的根本原因: 初期以 Push 控制訊息總量並指數擴散, 待更新比例上升後切換至 Pull 收尾. 表中只計發起次數, 完整成本還要加上回覆, 摘要, 重試與傳輸量.
 
-有限 N 的例子: $N=100$, $S=90$, Push 的單輪期望比例為 $0.9(0.99)^{10}\approx0.813944$, 與大 N 近似 0.814354 略有差異; Pull 在本模型是 0.81.
+有限 $N$ 的例子: $N=100$, $S=90$, Push 的單輪期望比例為 $0.9(0.99)^{10}\approx0.813944$, 與大 $N$ 近似 0.814354 略有差異; Pull 在本模型是 0.81.
 
 ### 3.4 一個完整六節點傳播交錯
 
@@ -181,17 +219,25 @@ A 起初知道更新 u, 其他 B–F 不知道. 每輪只讓輪初 infective 主
 
 ### 3.5 刪除, 衝突與 Anti-entropy 的工程邊界
 
-只有"較大版本覆蓋較小版本"的規則, 仍需定義版本比較與刪除表示. A 刪除 k, B 離線保有 k. 若 A 只把資料完全移除, B 恢復時可能把舊值傳回, 造成復活. **刪除標記 (Tombstone)** 保留"已刪除及其版本", 使反熵能傳播刪除. 何時清除 tombstone 要有足夠的傳播, 成員與保留期條件.
+只有 "較大版本覆蓋較小版本" 的規則, 仍需定義版本比較與刪除表示. A 刪除 k, B 離線保有 k. 若 A 只把資料完全移除, B 恢復時可能把舊值傳回, 造成復活. **刪除標記 (Tombstone)** 保留 "已刪除及其版本", 使反熵能傳播刪除. 何時清除 tombstone 要有足夠的傳播, 成員與保留期條件.
 
 並行更新的解法也不是 Gossip 自動決定. 可用 [Chapter 01 的 Vector Clock](01-logical-clocks-checkpointing.md) 辨認衝突, 再由應用合併, 或對需要強順序的項目採用共識. 傳播是否到齊與寫入語義是否正確, 是不同層的問題.
 
 ## 4. DHT: 把查找問題放進可維護的座標空間
 
-要找指定區塊時, 應用需要從鍵 (Key) 找到應該聯絡的節點. **分散式雜湊表 (Distributed Hash Table, DHT)** 把鍵雜湊成共享空間中的位置, 再按節點負責的範圍決定責任節點 (Owner). 每個 Peer 只需維護部分路由資訊. 中途的 B 即使沒有區塊, 也能把查詢送向更接近目標的位置.
+為了徹底擺脫 Gnutella 式的盲目廣播, 結構化 P2P 採用 **分散式雜湊表 (Distributed Hash Table, DHT)**, 其核心機制是把資料項目 `Data y` 與對等節點 `Peer x` 雜湊映射到同一個共享的雜湊鍵空間 (Hash Key Space), 再依拓樸規則決定唯一責任節點 (Owner). 每個 Peer 只需維護部分路由資訊, 中途節點即使沒有資料, 也能把查詢沿確定性結構送向更接近目標的位置.
 
-應用對同一個 key 做 `put(key,value)` 和 `get(key)`, 兩次運算會映到同一位置. 穩定拓樸中, 查詢可走向同一個責任節點. CAN 先展示如何用二維區域完成這件事, Chord 接著把相同問題放到一維環上.
+![DHT 將資料鍵與對等節點映至同一雜湊空間示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-dht-hash-space.png)
 
-"唯一責任節點"是穩定拓樸中的邏輯 owner, 不代表只有一份副本, 也不保證節點異動期間所有人立即同意 owner. 雜湊能分散 key, 不能自動消除 hot key 的讀取負載, 或防止惡意者選擇特殊 IDs.
+圖 4.4a - 講義 P104 的 DHT 共同雜湊空間映射. 資料項與節點經由相同的雜湊函數投入同一鍵空間, 讓路由層可依座標或編號直接定位責任節點 (成大講義 P104).
+
+對上層應用程式而言, DHT 隱藏了底層路由與拓樸維護的複雜度, 只暴露簡單的字典介面 `put(key, value)` 與 `get(key)`: 兩次運算會將同一個 key 映到同一位置, 在穩定拓樸中查詢就會走向同一個責任節點. CAN 先展示如何用二維區域完成這件事, Chord 接著把相同問題放到一維環上.
+
+![標準 DHT 應用程式介面 put 與 get 抽象層示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-dht-api.png)
+
+圖 4.4b - 講義 P105 的標準 DHT API 抽象. 應用程式僅呼叫 `put(k, v)` 與 `get(k)`, 底層 DHT Overlay (如 CAN, Chord) 自行完成雜湊與多跳路由 (成大講義 P105).
+
+"唯一責任節點" 是穩定拓樸中的邏輯 owner, 不代表只有一份副本, 也不保證節點異動期間所有人立即同意 owner. 雜湊能分散 key, 不能自動消除 hot key 的讀取負載, 或防止惡意者選擇特殊 IDs.
 
 例如 Chord 的 `lookup(key)` 只回報要去找哪個節點. 複寫幾份, 什麼時候算寫入成功, 都由上面的儲存層決定.
 
@@ -201,11 +247,11 @@ A 起初知道更新 u, 其他 B–F 不知道. 每輪只讓輪初 infective 主
 
 ### 5.1 用區域切分交接檔案鍵
 
-圖 4.4a 左半邊是加入前的版圖, 右半邊是加入後的版圖. J 原先負責左上區域, New 加入後分走 J 的右半塊. 以下把整個版圖設為 $[0,1)\times[0,1)$, 右上和下方的區域分別記作 B, A.
+圖 4.5a 左半邊是加入前的版圖, 右半邊是加入後的版圖. J 原先負責左上區域, New 加入後分走 J 的右半塊. 以下把整個版圖設為 $[0,1)\times[0,1)$, 右上和下方的區域分別記作 B, A.
 
 ![CAN Node Join: J 將原有區域的右半部交給 New](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-can-node-join.png)
 
-圖 4.4a - 成大分散式系統講義 P106, CAN: Node Joining & Publishing, Node Join Mechanism 原圖裁切.
+圖 4.5a - 成大分散式系統講義 P106, CAN: Node Joining & Publishing, Node Join Mechanism 原圖裁切.
 
 | Peer | x 範圍 | y 範圍 |
 | --- | --- | --- |
@@ -235,7 +281,7 @@ sequenceDiagram
     X->>N: 宣告新區域與 endpoint
 ```
 
-圖 4.4 - J 切分區域後交接資料並更新鄰居. 實作仍需處理重送, 部分交接與版本 (成大講義 P106).
+圖 4.5b - J 切分區域後交接資料並更新鄰居. 實作仍需處理重送, 部分交接與版本 (成大講義 P106).
 
 ### 5.2 路由, 故障與成本
 
@@ -249,7 +295,7 @@ CAN 每一跳從已知鄰居選一個離目標座標更近的節點. 規則且�
 
 ### 6.1 ID, Owner 與環繞區間
 
-**一致雜湊 (Consistent Hashing)** 將節點與 keys 放到同一環狀空間. m-bit ID 的取值為 $0,\ldots,2^m-1$; key k 的責任節點 `successor(k)` 是順時針方向第一個 ID $\ge k$ 的節點, 越過最大值則回到最小節點.
+**一致雜湊 (Consistent Hashing)** 將節點與 keys 放到同一環狀空間. $m$-bit ID 的取值為 $0,\ldots,2^m-1$; key $k$ 的責任節點 `successor(k)` 是順時針方向第一個 ID $\ge k$ 的節點, 越過最大值則回到最小節點.
 
 P107 的 $m=6$, 節點 $\{0,10,20,32,45,55\}$, 空間為 $0,\ldots,63$. 責任區間如下:
 
@@ -270,13 +316,29 @@ key=32 由 N32 負責; key=42 由 N45 負責, 不能因 42 距離 32 較近就�
         └──────────────────── 63→0 ───────────────┘
 ```
 
-圖 4.5a - 把環攤開可直接看到 42 後面的第一個節點是 N45. 括號標識 key 的位置, N 開頭的標識是節點 (成大講義 P107).
+圖 4.6a - 把環攤開可直接看到 42 後面的第一個節點是 N45. 括號標識 key 的位置, N 開頭的標識是節點 (成大講義 P107).
 
-### 6.2 用捷徑跳過中間節點
+### 6.2 Finger Table 與指數級跳躍捷徑
 
-如果 N0 只認得下一個節點, 找 42 得一路經過 N10, N20, N32 才能判斷 N45 是 owner. Chord 讓 N0 多記一些遠近不同的聯絡人. 捷徑表 (Finger Table) 第 i 項 (本章 $i=0,\ldots,m-1$) 為 $\mathrm{successor}((\mathrm{nodeID}+2^i)\bmod 2^m)$. 先沿環算出起點 (Finger Start), 再找起點的後繼. N32 的 offset 8 先得到 40, 環上第一個不小於 40 的節點是 N45, 故該欄存 N45.
+如果 N0 只認得下一個節點, 找 42 得一路經過 N10, N20, N32 才能判斷 N45 是 owner, 規模達 $N$ 台節點時線性查找需要 $O(N)$ 跳; 反之若讓每台節點保存全網 $N$ 筆位址, 每次查找雖只要 1 跳, 成員變動時的維護成本卻會暴漲到 $O(N)$. Chord 以 **捷徑表 (Finger Table)** 取得平衡, 講義 P107 歸納了它的結構與收斂原理:
 
-| offset | N0 的 start → finger | N32 的 start → finger |
+> **Finger Table Structure**: Peer maintains logarithmic entries. Each entry points to the first peer succeeding exponential offsets.
+>
+> **Exponential Decay**: Because jump distances are powers of 2, distance to destination halves each step.
+
+![MIT Chord 邏輯環與 N0 Finger Table 查找 K42 示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-chord-ring-fingers.png)
+
+圖 4.6b - 講義 P107 的 Chord 邏輯環 ($m = 6$, ID 0 到 63) 與 N0 的 Finger Table. N0 藉由指數偏移跳躍 `Jump 32` 抵達 N32, 接著由 N32 跨至責任節點 N45 完成 `K42` 定位 (成大講義 P107).
+
+對 $m$-bit 環上的任一節點 `nodeID`, Finger Table 第 $i$ 項 ($i = 0, \ldots, m-1$) 定義為:
+
+$$
+\mathrm{finger}[i] = \mathrm{successor}\!\left((\mathrm{nodeID} + 2^i) \bmod 2^m\right)
+$$
+
+先沿環算出起點 (Finger Start), 再找起點的順時針後繼. 例如 N0 的 $+1, +2, +4, +8$ 全部指向 `N10`, $+16$ 指向 `N20`, $+32$ 指向 `N32`; 而 N32 的 offset 8 先得到起點 $32 + 8 = 40$, 環上第一個不小於 40 的節點是 `N45`, 故該欄存 `N45`.
+
+| offset ($2^i$) | N0 的 start → finger | N32 的 start → finger |
 | --- | --- | --- |
 | 1 | 1 → N10 | 33 → N45 |
 | 2 | 2 → N10 | 34 → N45 |
@@ -285,7 +347,7 @@ key=32 由 N32 負責; key=42 由 N45 負責, 不能因 42 距離 32 較近就�
 | 16 | 16 → N20 | 48 → N55 |
 | 32 | 32 → N32 | 0 → N0 |
 
-在此 $m=6$ 的 toy example, 每節點最多 m 項. 許多項可指向同一節點. 常見 $O(\log N)$ 狀態與 lookup hops 是對隨機分布, 正確維護拓樸的尺度描述, 不能把識別位數 m 與目前活躍節點數 N 當成同一個變數.
+在此 $m=6$ 的 toy example, 每節點最多 $m$ 項, 許多項會指向同一節點. 常見 $O(\log N)$ 狀態與 lookup hops 是對隨機均勻分布, 正確維護拓樸的尺度描述, 不能把識別位數 $m$ 與目前活躍節點數 $N$ 當成同一個變數.
 
 ### 6.3 Lookup(42): 為何不是跳到節點 42?
 
@@ -301,8 +363,8 @@ find_successor(k) at n:
     forward lookup(k) to q
 ```
 
-1. 從 N0 找 42. 42 不在 $(0,10]$, N0 的可用 fingers 中, 沿順時針最接近 42 且仍在它之前的是 N32.
-2. N32 的 successor 為 N45, 42 落在 $(32,45]$, 故回報 owner=N45.
+1. 從 N0 找 42. 42 不在 $(0,10]$, N0 的可用 fingers 中, 沿順時針最接近 42 且仍在它之前的是 N32 (`offset = 32`, `Jump 32`).
+2. N32 的 successor 為 N45, 42 落在 $(32,45]$, 故直接回報 `owner = N45`.
 3. 若上層要取資料, 再與 N45 通訊. 在本章端到端聯絡清單可寫 `N0 → N32 → N45`, 但最後一步是 owner/資料訪問, 不是先找到一個真的節點 N42.
 
 ```mermaid
@@ -312,30 +374,46 @@ flowchart TD
     N45 -->|儲存層回傳資料| R[Client]
 ```
 
-圖 4.5 - N0 用捷徑把查詢交給 N32, N32 用後繼區間找到 N45. 資料回傳由儲存層處理 (成大講義 P107).
+圖 4.6c - N0 用捷徑把查詢交給 N32, N32 用後繼區間找到 N45. 資料回傳由儲存層處理 (成大講義 P107).
 
-在 N32 看到 "Jump 8" 時, 先算 $32+8=40$, 再查 40 的後繼節點 N45. 但實際查找鍵 42 時, N32 用後繼區間就能判定 N45 是 owner. 這裡的 40 只是建立捷徑時用的起點.
+在 N32 看到圖 4.6b 標示的 "Jump 8" 時, 先算 $32+8=40$, 再查 40 的後繼節點 N45. 但實際查找鍵 42 時, N32 用後繼區間就能判定 N45 是 owner. 這裡的 40 只是建立捷徑時用的起點.
 
-環繞案例: 從 N45 找 60, 可到 N55, 再發現 $60\in(55,0]$, owner=N0. 普通整數比較會錯誤拒絕跨 63→0 的有效區間, 故 pseudocode 必須使用 modulo interval.
+環繞案例: 從 N45 找 60, 可到 N55, 再發現 $60\in(55,0]$, `owner = N0`. 普通整數比較會錯誤拒絕跨 63→0 的有效區間, 故 pseudocode 必須使用 modulo interval.
 
-### 6.4 為何能前進? 有哪些限制?
+### 6.4 為何 Finger Table 能達成 O(log N) 路由? 有哪些限制?
 
-只沿順時針挑鍵前方的可達捷徑, 每一跳都縮短剩餘距離. 沒有捷徑時可以沿後繼指標前進, 直到目前節點能判定鍵落在下一個責任區間. 因此在環完整的情況下, 只有後繼也能完成查找, 但可能慢到逐個詢問節點.
+Chord 的路由就像在環形空間上做分散式二分搜尋. 假設目前所在節點 $n$ 到目標鍵 $k$ 的順時針距離 $d = (k - n) \bmod 2^m$ 落在區間 $[2^i, 2^{i+1})$ 內:
 
-若 successor 已失效或 ring 斷裂, 上述推理的前提就不成立. ID 不變, hash 看似均勻, 也不能修好斷裂的指標. 需要下一節的 maintenance 與 failure handling.
+1. $n$ 的第 $i$ 條 finger 指向 `successor((n + 2^i) mod 2^m)`. 因為 $n + 2^i$ 仍在 $k$ 之前, 若這段區間內存在任何活躍節點, 該 finger (或更接近 $k$ 的合法前驅 finger $q$) 必然落在順時針區間 $[n + 2^i, k)$ 之中.
+2. 於是這一跳至少往前跨越了 $2^i > d / 2$ 的距離, 讓剩餘的順時針距離 **嚴格縮減至原本的一半以下** ($d_{\text{next}} < d / 2$).
+3. 經過 $t$ 跳後, 剩餘距離縮至 $2^m / 2^t$; 在均勻分布的 $N$ 節點環中, 當剩餘區間縮到約 $2^m / N$ (平均只剩 $O(1)$ 個節點) 時只需 $O(\log N)$ 跳, 再補上最後常數次後繼檢查即抵達目標的責任節點.
+
+如果完全沒有捷徑表, 節點仍可只靠 `successor` 指標沿環逐一前進找到正確 owner (保住正確性), 但最壞與平均跳數都會退化回 $O(N)$. 反過來說, 若 `successor` 已失效或 ring 斷裂, 上述推理的前提就不成立; ID 不變, hash 看似均勻, 也不能修好斷裂的指標, 因此必須仰賴下一節的 stabilization 與 failure handling.
 
 ## 7. Chord Join, Stabilize 與故障修補
 
-### 7.1 P108–P109 的單一加入完整例子
+### 7.1 P108–P109 的單一加入與最終一致性維護
 
-先假設 N10→N20 的局部關係正確, N20.predecessor=N10, 沒有其他同時加入或故障. N15 要插入其間:
+為什麼 Chord 不像 [Chapter 02](02-fault-tolerance-paxos-raft.md) 那樣對每次節點加入與離開跑 Paxos 共識? 講義 P108 點出核心架構取捨:
 
-1. N15 經 bootstrap 查到 $\mathrm{successor}(15)=N_{20}$, 令自己的 successor=N20; N10 此時仍指 N20.
-2. N15 通知 N20. 因 15 在 $(10,20)$, N20 將 predecessor 更新為 N15.
-3. N10 執行 stabilize, 向 N20 查詢其前驅, 得到 N15.
-4. N10 驗證 15 在 $(10,20)$, 改 successor=N15, 並 notify N15.
-5. N15 接受 N10 為 predecessor. 現在局部順序 N10→N15→N20.
-6. 背景 fix_fingers 逐步更新 shortcuts. 儲存層另外移交 $(10,15]$ 的資料, 不能只改 pointer 就宣稱 put/get 已完整恢復.
+> **Why Not Consensus?** Building the routing ring uses eventual consistency, not Paxos. Running strict consensus for every node join or leave would paralyze the network under high churn.
+
+![Chord 環維護與 Stabilize 指標更新示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-chord-stabilization.png)
+
+圖 4.7a - 講義 P108 的 Ring Stabilization 運作. N10 定期詢問後繼 N20 的 predecessor, 得知新加入的 N15 後將本地 successor 更新為 N15, 藉此以局部溝通修補環結構 (成大講義 P108).
+
+先假設 N10→N20 的局部關係正確, `N20.predecessor = N10`, 沒有其他同時加入或故障. N15 要插入其間, 對應 P109 的三階段收斂流程:
+
+![Chord 節點加入三階段 Join Notify Stabilize 示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-chord-join-phases.png)
+
+圖 4.7b - 講義 P109 的三階段局部更新 (以 `a = N10`, `b = N15`, `c = N20` 對照). 不使用任何全域分散式鎖, 僅靠 Join, Notify 與定期 Stabilize 便讓雙向指標收斂成一致順序 (成大講義 P109).
+
+1. **Phase 1 (Join)**: N15 經 bootstrap 查到 $\mathrm{successor}(15)=N_{20}$, 令自己的 `successor = N20`; N10 此時仍指 N20.
+2. **Phase 2 (Notify)**: N15 通知 N20. 因 15 在 $(10,20)$, N20 將 `predecessor` 更新為 N15. N10 暫時尚未察覺.
+3. **Phase 3 (Stabilize)**: N10 執行 `stabilize`, 向 N20 查詢其前驅, 得到 N15.
+4. N10 驗證 15 在 $(10,20)$, 改 `successor = N15`, 並 `notify` N15.
+5. N15 接受 N10 為 `predecessor`. 現在局部順序 `N10 → N15 → N20`.
+6. 背景 `fix_fingers` 逐步重新整理隨機挑選的捷徑表欄位. 儲存層另外移交 $(10,15]$ 的資料, 不能只改 pointer 就宣稱 `put` / `get` 已完整恢復.
 
 ```mermaid
 sequenceDiagram
@@ -352,7 +430,7 @@ sequenceDiagram
     Note over B: predecessor=N10
 ```
 
-圖 4.6 - 先由 N20 發現新前驅, 再由 N10 改接新後繼. 圖只追蹤單一加入, 沒有其他故障或同時加入 (成大講義 P109).
+圖 4.7c - 先由 N20 發現新前驅, 再由 N10 改接新後繼的時序展開. 圖只追蹤單一加入, 沒有其他故障或同時加入 (成大講義 P109).
 
 ### 7.2 Successor 故障與 Successor List
 
@@ -368,6 +446,10 @@ N15 的例子成立, 是因為既有環完整, 加入只有一次, 而且 N10, N
 
 開頭的映像檔有路徑, 有檔名, Chord 只會查鍵. 合作式檔案系統 (Cooperative File System, CFS) 先把路徑解析成目錄, 索引節點 (Inode) 和資料區塊. 分散式區塊儲存層 (DHash) 負責取得, 保存和複寫區塊, 並用 Chord 查找區塊應送到哪台.
 
+![CFS DHash Chord 三層架構與 API 邊界示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-cfs-layers.png)
+
+圖 4.8a - 講義 P111 的 CFS 三層職責與介面. 最上層 CFS 提供唯讀檔案操作 (`open`, `read`), 中間層 DHash 負責區塊儲存, 複寫與快取 (`put(key, block)`, `get(key)`), 底層 Chord 只暴露幾何路由 `lookup(key) -> IP` (成大講義 P111).
+
 ```mermaid
 flowchart TD
     A[應用 open 或 read] --> F[CFS Client：檔案與路徑語義]
@@ -376,9 +458,13 @@ flowchart TD
     C --> N[遠端 DHash 儲存節點]
 ```
 
-圖 4.7 - 檔案操作落到區塊資料, DHash 使用 Chord 找儲存節點. 這是責任分層, 實作可以快取或合併通訊 (成大講義 P110–P111).
+圖 4.8b - 檔案操作落到區塊資料, DHash 使用 Chord 找儲存節點的分層呼叫路徑 (成大講義 P110–P111).
 
 ### 8.1 發布與讀取的完整資料路徑
+
+![CFS Publisher 將大型檔案切塊雜湊並簽署根區塊發布至 Chord 環示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-cfs-publishing.png)
+
+圖 4.8c - 講義 P110 的 CFS 檔案發布流程. Publisher 將大檔案切分為均勻區塊 (Block 1, Block 2, Block 3), 計算各區塊雜湊作為 Key 寫入 DHash/Chord 環, 並以私鑰簽署根節點 (Root i-node) 以保護完整性 (成大講義 P110).
 
 Publisher 有檔案 F, 切成 B1, B2, B3, 計算 $k_1=H(B_1)$, $k_2=H(B_2)$, $k_3=H(B_3)$.
 
@@ -390,13 +476,25 @@ Publisher 有檔案 F, 切成 B1, B2, B3, 計算 $k_1=H(B_1)$, $k_2=H(B_2)$, $k_
 
 快取可以加速熱門區塊, 但不能取代持久副本. 讀者也需要判斷已驗簽的 root 是否為所需版本.
 
-### 8.2 "Read-only"與 Publisher 更新
+### 8.2 "Read-only" 與 Publisher 更新
 
 一般讀者在 CFS 中只能讀. 發布者要修改檔案時, 先發布新的內容區塊, 再以同一把私鑰簽署新版根區塊. 這個根區塊的定位鍵維持不變, 因此讀者仍可用同一把公鑰尋找新版. 如果改成多個 Client 都能更新同一指標, 接下來就得決定哪一筆更新先執行.
 
 區塊能保存多久取決於保留期與續存. 快取讓熱門檔案比較好讀, 副本讓單台機器離線時還有其他來源. 長期保存仍要有人維護這些副本.
 
 ## 9. 可變資料的副本如何決定寫入順序
+
+在 P2P 系統裡, 究竟哪一層用最終一致性, 哪一層需要 Paxos 共識? 講義 P112 清楚劃出路由狀態與可變應用資料的界線:
+
+> **Routing vs. Application Data**:
+> - **Routing State (Chord Ring)**: Tolerates temporary inconsistencies via eventual consistency to survive rapid node churn.
+> - **Application Data (Mutable Files)**: If multiple peers concurrently edit the same data block, eventual consistency will cause data corruption or split-brain.
+>
+> **Replica Group Consensus**: To bridge this gap, the successors storing a mutable block form a Paxos Quorum. Any write request to that Key must be proposed and committed by the majority of these replicas.
+
+![Chord 環上某個 Key 的後繼副本群組成 Paxos Quorum 示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-p2p-paxos-quorum.png)
+
+圖 4.9 - 講義 P112 的 P2P 與 Paxos 整合模型. 針對可變資料鍵, 負責保存該鍵的連續後繼節點 (Successors) 共同組成一個 Paxos 副本群體, 擔任 Acceptors 並以多數決議寫入順序 (成大講義 P112).
 
 如果讀者可以共同修改一個檔案的根指標, 儲存層就要決定每次修改的先後. 可以對鍵 42 固定一組副本 N45, N55, N0, 由這三台以 $q=2$ 共同決定下一個版本. Chord 仍負責把請求帶到知道這組副本的入口.
 
@@ -411,7 +509,17 @@ Publisher 有檔案 F, 切成 B1, B2, B3, 計算 $k_1=H(B_1)$, $k_2=H(B_2)$, $k_
 
 ## 10. Overlay 的效能, Sybil 與 Eclipse
 
-**多重假身份攻擊 (Sybil Attack)** 是一個實體建立多個邏輯身份, 讓"不同節點"不再代表獨立控制者. **日蝕攻擊 (Eclipse Attack)** 則使受害者可接觸的 routing/neighbor view 被攻擊者包圍, 查詢與更新受其控制. 大量 Sybil IDs 可以協助達成 Eclipse, 但兩者不是同義詞.
+開放式 P2P 覆疊網路面臨兩類最具破壞力的結構性安全威脅 (成大講義 P114):
+
+> **The Sybil Attack**: Attackers generate massive numbers of fake identities at zero cost to gain disproportionate control over the decentralized network.
+>
+> **The Eclipse Attack**: Attackers calculate specific hashes to strategically place malicious nodes around a target victim. All outgoing queries from the victim are thereby intercepted.
+
+![Eclipse Attack 惡意節點在環上包圍受害節點攔截查詢示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-eclipse-attack.png)
+
+圖 4.10 - 講義 P114 的日蝕攻擊 (Eclipse Attack). 攻擊者刻意算出特定雜湊位置將惡意節點部署在 Victim 的鄰居與捷徑位置, 使受害者的所有對外查詢皆被攔截 (成大講義 P114).
+
+**多重假身份攻擊 (Sybil Attack)** 是一個實體建立多個邏輯身份, 讓 "不同節點" 不再代表獨立控制者. **日蝕攻擊 (Eclipse Attack)** 則使受害者可接觸的 routing/neighbor view 被攻擊者包圍, 查詢與更新受其控制. 大量 Sybil IDs 可以協助達成 Eclipse, 但兩者不是同義詞.
 
 自製例子: 系統以三個不同 node IDs 保存 block, 就宣稱可容錯一個不誠實者. 若三個 IDs 都由同一攻擊者控制, 副本數沒有提供所假設的獨立性. 若 Client 所有 bootstrap 與 successor 回覆都來自攻擊者, 它甚至可能看不到真正的其他 peers.
 
@@ -426,7 +534,11 @@ Publisher 有檔案 F, 切成 B1, B2, B3, 計算 $k_1=H(B_1)$, $k_2=H(B_2)$, $k_
 
 ## 11. Web3 堆疊: 把路由, 儲存與信任分開看
 
-Web3 應用可拆成幾個問題. 誰能更改共同紀錄, 應用從哪裡讀取鏈上狀態, 大檔案由誰提供. 用遊戲資產當例子, 鏈上紀錄可以指出物品的持有者和模型識別碼, 實際模型則由鏈下節點傳送.
+從 Web 1.0 (唯讀) 到 Web 2.0 (讀寫互動), 再演進到強調無須中心中介的 Web 3.0 (P115), 應用架構可拆成四層各自解決不同問題: 誰能更改共同紀錄, 應用從哪裡讀取鏈上狀態, 大檔案由誰提供, 以及使用者前端如何整合.
+
+![Web3 四層技術堆疊架構圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch04-web3-stack.png)
+
+圖 4.11a - 講義 P116 的 Web3 四層堆疊. 最底層 Blockchain 提供信任根與共識 (安全但昂貴慢速), 第 2 層 Node APIs 提供輕量查詢閘道, 第 3 層 IPFS/Arweave 等 P2P Overlay 承載大型鏈下檔案, 最上層 dApps 整合鏈上邏輯與鏈下資產 (成大講義 P116).
 
 | P116 的層 | 試圖解決的問題 | 實際需檢查的信任與成本 |
 | --- | --- | --- |
@@ -448,7 +560,7 @@ Blockchain                     IPFS
 模型：ipfs://XYZ123 ─────────→ 模型內容
 ```
 
-圖 4.8a - 鏈上紀錄保存鏈下資產的識別資訊, 而不是大型檔案本身. 箭頭表示資料引用, 不表示區塊鏈節點直接連線至 IPFS (成大講義 P116).
+圖 4.11b - 鏈上紀錄保存鏈下資產的識別資訊, 而不是大型檔案本身. 箭頭表示資料引用, 不表示區塊鏈節點直接連線至 IPFS (成大講義 P116).
 
 例如 Ethereum 可保存持有者紀錄, 應用透過 Alchemy 等節點 API 讀取它. dApp (Decentralized Application) 再向 IPFS 取得模型並呈現. 查鏈上紀錄和取檔案是兩個各自發出的請求.
 
@@ -486,7 +598,7 @@ sequenceDiagram
     I-->>A: weapon.obj
 ```
 
-圖 4.8b - 應用程式先取得鏈上 CID, 再向 IPFS 取得鏈下資產. 圖中用一次提供者查詢帶過取得各區塊的過程 (成大講義 P116).
+圖 4.11c - 應用程式先取得鏈上 CID, 再向 IPFS 取得鏈下資產. 圖中用一次提供者查詢帶過取得各區塊的過程 (成大講義 P116).
 
 ### 11.4 CID 還在, 檔案就一定存在嗎?
 
@@ -504,7 +616,7 @@ Pinning (固定保留) 是要求某個 IPFS 節點保留指定內容, 避免本�
 | 狀態維護 | 分裂, 鄰居通知, zone 修補 | Join, stabilize, fix_fingers, 故障接替 | 抽樣, 版本摘要, 重試與 tombstone |
 | 不自動提供 | 任意資料的持久性與一致寫入 | 儲存複寫, 完整群體共識, Byzantine 安全 | 精確查找, 全序與有限時間必達 |
 
-CAN, Chord 或內容路由先幫 A 找到可以問的節點. 如果 A, B 讀到不同資料版本, 還需要知道服務允許出現什麼樣的結果. 這個問題接到 P118 的資料一致性模型.
+CAN, Chord 或內容路由先幫 A 找到可以問的節點. 如果 A, B 讀到不同資料版本, 還需要知道服務允許出現什麼樣的結果. 這個問題接到 [Chapter 05](05-consistency-replication-transactions.md) (P118) 的資料一致性模型.
 
 ## 13. 英文選擇題與逐項解析
 
@@ -567,13 +679,13 @@ Which assignment of responsibilities matches the original CFS architecture?
 
 | 講義 | 主題 | 算例與圖解 |
 | --- | --- | --- |
-| P90–P94 | Peer 分攤資源, Overlay 選應用層下一站 | 圖 4.1, A→B→C 的 33 ms |
-| P95–P97 | 端點多播, 中央目錄與泛洪 | 圖 4.2, S 的上行與 TTL=1 |
-| P98–P103 | 隨機抽樣與反熵 | 圖 4.3, 六節點, 單輪期望與 N=10,000 成本 |
-| P104–P106 | 結構化查找與 CAN 區域 | 圖 4.4, New 接手 K |
-| P107–P109 | Chord 後繼, 捷徑, 局部維護 | 圖 4.5–4.6, key42, N15 |
-| P110–P112 | 區塊儲存與可變資料的共識 | 圖 4.7, 三個區塊與 q=2 群體 |
-| P113–P117 | 路由, 完整性, 可用性及信任 | Sybil 控制域與 CID 例 |
+| P90–P94 | P2P 典範, Overlay 與延遲代價 | 圖 4.1a–4.1c, A→B→C 的 33 ms 與 5 跳 250 ms |
+| P95–P97 | ESM 端點多播, Napster 目錄與 Gnutella 泛洪 | 圖 4.2a–4.2d, S 的上行與 TTL=1 |
+| P98–P103 | Gossip 推導, 收斂曲線與初期純 Pull 壅塞 | 圖 4.3a–4.3c, 六節點與 $N=10{,}000$ 成本對比 |
+| P104–P106 | DHT 雜湊空間, 標準 API 與 CAN 區域切分 | 圖 4.4a–4.5b, New 接手 K |
+| P107–P109 | Chord Finger Table $O(\log N)$ 與 Stabilize | 圖 4.6a–4.7c, `K42` 跳躍與 N15 加入 |
+| P110–P112 | CFS 分層發布與可變資料 Paxos Quorum | 圖 4.8a–4.9, 三個區塊與 $q=2$ 群體 |
+| P113–P117 | Sybil / Eclipse 威脅與 Web3 四層堆疊 | 圖 4.10–4.11c, 日蝕包圍與武器 CID 流程 |
 
 - 原文書 van Steen, Tanenbaum, 第 4 版, PDF P106–P109 (結構化與非結構化覆疊), P248–P250 (應用層多播), P256–P257 (Gossip), P349–P352 (DHT).
 
