@@ -19,6 +19,8 @@
 | 08 Kafka & Stream Processing | P211–P238 | [資料串流與 Kafka](notes/08-kafka-stream-processing.md) | 已整理/待閱讀 | 待連結 |
 | 09 Blockchain Foundations | P239–P270 | [區塊鏈基礎](notes/09-blockchain-foundations.md) | 已整理/待閱讀 | 待連結 |
 
+全課程縮寫, 專有名詞與操作 API 索引見 [全課程名詞大全](notes/glossary.md).
+
 ## 教材與來源
 
 `reference/整包.pdf` 已確認 270 頁, 章節邊界與上述頁碼相符.`reference/Distributed_Systems_4.pdf` 是 van Steen/Tanenbaum 的 *Distributed Systems* 第四版, 題名頁 Version 4.03x, 共 685 頁; 它是原理補充, 不能與講義頁碼混用. 完整身份, 版本差異, 重複內容比對與圖表核對見 [教材紀錄](reference/README.md).

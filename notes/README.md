@@ -23,7 +23,7 @@
 | 08 | P211–P238 | [Kafka & Stream Processing](08-kafka-stream-processing.md): Partition 全序, ISR, `sendfile()` Zero-Copy 與 Kafka Streams Changelog 狀態還原 | 待閱讀/已整理 | 待連結 |
 | 09 | P239–P270 | [Blockchain Foundations](09-blockchain-foundations.md): ECC, PoW 分叉與最長鏈原則, Smart Contract 被動觸發與確定性執行 | 待閱讀/已整理 | 待連結 |
 
-閱讀順序為 00 → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09.
+閱讀順序為 00 → 01 → 02 → 03 → 04 → 05 → 06 → 07 → 08 → 09; 全十章縮寫, 專有名詞與操作 API 總表見 [全課程名詞大全 (Glossary)](glossary.md).
 
 ## 來源層級與算例標示
 
@@ -52,6 +52,7 @@
 GitHub 內使用上方相對連結. HackMD 的章節 Note URL 未知, 先保留"待連結"; 若相對路徑不能導覽, 可使用:
 
 - [GitHub 專案入口](https://github.com/johnson931128/Distributed-System)
+- [全課程名詞大全 完整 URL](https://github.com/johnson931128/Distributed-System/blob/main/notes/glossary.md)
 - [Chapter 00 完整 URL](https://github.com/johnson931128/Distributed-System/blob/main/notes/00-course-introduction.md)
 - [Chapter 01 完整 URL](https://github.com/johnson931128/Distributed-System/blob/main/notes/01-logical-clocks-checkpointing.md)
 - [Chapter 02 完整 URL](https://github.com/johnson931128/Distributed-System/blob/main/notes/02-fault-tolerance-paxos-raft.md)
