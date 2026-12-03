@@ -1,74 +1,221 @@
 # Chapter 03 — 分散式協調服務 (Distributed Coordination Services: ZooKeeper)
 
-## 1. Worker 要去哪裡找設定和排程者?
+本章對應成大 Distributed Systems 講義 P63–P89, 嚴格依投影片順序從 Hadoop 大數據生態系切入, 依序剖析 ZooKeeper 的設計目標與架構, Wait-free 與 Watch 機制, Quorum 與 ZAB 協定, Znode 資料模型與 API, 實務應用 (組態管理, 成員管理, 分散式鎖與驚群效應), 最後釐清本地讀取與 `sync()` 的一致性邊界.
 
-兩台工作節點 (Worker) 重啟後要繼續處理檔案. 兩台都能找回輸入, 但還需要知道最新設定, 去哪找排程者, 以及誰可以發布結果. 如果設定和成員資訊只存在各自的記憶體, 重啟的 Worker 可能按舊設定領工作, 兩個排程者也可能同時分配同一份任務.
+---
 
-ZooKeeper 是分散式協調服務 (Coordination Service). 它讓應用共用小型中繼資料 (Metadata), 例如設定版本, 工作節點位址與排隊順序. [Chapter 02](02-fault-tolerance-paxos-raft.md) 先解釋副本如何對更新順序達成共識. 這裡再看應用如何用有順序的更新協調工作.
+## 1. 從大數據生態系看 ZooKeeper 的定位 (P66–P70)
 
-在 Hadoop 生態系中, HDFS 儲存及複寫資料區塊, YARN 分配運算資源, MapReduce 或 Spark 執行運算. ZooKeeper 走的是另一條路徑. Worker 可從 HDFS 讀大型輸入, 再向 ZooKeeper 讀取少量設定或註冊身分. 搬檔案和協調工作可以各由專門的服務負責. 同樣使用這套生態系的 HBase 提供寬欄資料庫, Hive 提供查詢分析的 SQL 介面, Phoenix 則讓應用用 SQL 查詢 HBase. 這些是使用情境, 服務間的依賴會隨部署而變.
+在 [Chapter 02](02-fault-tolerance-paxos-raft.md) 中, 我們學過多個副本如何透過 Paxos 與 Raft 對命令順序達成共識. 接著把鏡頭拉回真實的大型叢集: 2000 年代初期, 像 Nutch 這類搜尋引擎面對海量網頁索引儲存與運算瓶頸, Google 隨後發表了 **GFS** (2003) 與 **MapReduce** (2004) 兩篇開創性論文; Doug Cutting 與 Mike Cafarella 於 2006 年據此打造出 **Hadoop**, 並在 Yahoo! 投入下演進成一整套龐大的分散式大數據生態系 (P66).
+
+> **GFS (Google File System)**: Google 提出的分散式檔案系統, 擅長將大型檔案切割成區塊並跨多台商用機器複寫保存.
+
+> **MapReduce**: Google 提出的分散式批次運算模型, 將平行運算拆解為 `Map` (映射) 與 `Reduce` (歸約) 兩階段 ([Ch07](07-hdfs-mapreduce-yarn-spark.md)).
 
 ![Hadoop 大數據生態系與 ZooKeeper 平台核心定位圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch03-hadoop-ecosystem.png)
 
-圖 3.1a - 講義 P67 的 Hadoop 生態系分層架構. HDFS 負責區塊儲存, YARN 負責運算資源調度, 而 ZooKeeper 位於 Platform Core, 作為整個叢集設定, 命名註冊與同步的關鍵黏著層 (成大講義 P67, P70).
+> 圖 3.1a — 講義 P67 的 Hadoop 生態系分層架構. 下層為 Platform Core, 上層為各式運算引擎, 資料庫與查詢介面, 而 ZooKeeper 橫跨核心成為整個叢集的協調黏著層 (成大講義 P67, P70).
+
+整個生態系依職責可分為四組元件, 各司其職 (P68–P70):
+
+1. **底層儲存與資源排程 (P68)**
+   - **HDFS**: 整個生態系的基礎儲存層, 將大檔切分為區塊 (Blocks) 並預設跨商用伺服器複寫 3 份, 提供高可用與容錯 ([Ch07](07-hdfs-mapreduce-yarn-spark.md)).
+   - **YARN**: 叢集的作業系統, 統一管理並分配 CPU 與記憶體給不同應用程式, 將"資源管理"與"資料運算"徹底解耦 ([Ch07](07-hdfs-mapreduce-yarn-spark.md)).
+
+   > **HDFS (Hadoop Distributed File System)**: 仿照 GFS 設計的分散式檔案系統, 適合大檔順序讀寫.
+
+   > **YARN (Yet Another Resource Negotiator)**: Hadoop 叢集的資源排程與管理層.
+
+2. **資料處理引擎與分散式資料庫 (P69)**
+   - **MapReduce (MR)**: 最初的批次處理引擎, 重度仰賴磁碟 I/O 保存中間結果, 穩定可靠但延遲偏高.
+   - **Spark**: 新世代通用運算引擎, 善用記憶體運算 (In-memory Computing), 在機器學習與迭代運算上速度可比 MapReduce 快上 100 倍 ([Ch07](07-hdfs-mapreduce-yarn-spark.md)).
+   - **HBase**: 建構在 HDFS 之上的 NoSQL 寬欄資料庫, 提供數十億列稀疏資料的即時隨機讀寫 ([Ch06](06-leveldb-hbase.md)).
+
+   > **NoSQL (Not Only SQL) 寬欄資料庫 (Wide-Column Store)**: 不強制固定關聯式表格欄位, 適合橫向擴展與海量稀疏鍵值資料的資料庫類型.
+
+3. **SQL 查詢介面 (P70)**
+   - **Hive SQL**: 資料倉儲工具, 自動將分析師寫的 SQL 查詢轉譯為 MapReduce 或 Spark 批次工作執行.
+   - **Phoenix SQL**: 運行在 HBase 之上的關聯式 SQL 引擎, 提供低延遲的 **OLTP** 交易型查詢.
+
+   > **OLTP (Online Transaction Processing, 線上交易處理)**: 強調毫秒級即時單筆讀寫的互動式操作 (相對於批次離線分析 OLAP).
+
+4. **分散式協調核心: ZooKeeper (P70)**
+   - 當叢集裡同時跑著數百台工作節點 (Worker), 排程者與資料庫時, 它們面臨一個共同問題: **重啟後的 Worker 去哪找最新設定? 誰是目前合法的主排程者? 哪些機器還活著?** 若把這些中繼資料 (Metadata) 各自留在記憶體裡, 就會發生舊設定錯亂或兩台排程者同時發號施令的災難.
+   - **ZooKeeper** 正是整個生態系的關鍵"黏著劑 (Glue)": 它不搬運大型資料檔, 而是專門提供高可用, 有順序保證的 **小型中繼資料管理** — 包含組態設定 (Configuration), 同步鎖 (Synchronization) 與命名註冊表 (Naming Registry).
 
 ```mermaid
 flowchart LR
     W[Workers 與服務程序] -->|大型資料讀寫| D[HDFS 或應用資料庫]
-    W -->|設定與註冊資訊| Z[ZooKeeper Ensemble]
+    W -->|設定, 註冊與鎖協調| Z[ZooKeeper Ensemble]
     A[管理者與排程者] -->|協調操作| Z
-    A -->|工作與資料請求| W
+    A -->|指派任務與資料請求| W
 ```
 
-圖 3.1b - Worker 往儲存層搬移工作資料, 向 ZooKeeper 取得設定與註冊的雙路徑分工 (成大講義 P67, P70 與 MIT 6.5840 Lecture 9).
+> 圖 3.1b — 雙路徑分工: Worker 向 HDFS/資料庫讀寫大型資料, 向 ZooKeeper 取得少量設定與身分註冊 (成大講義 P67, P70 與 MIT 6.5840 Lecture 9).
 
-## 2. Ensemble 架構, 讀寫路徑與 Wait-free
+---
 
-**伺服器群體 (Ensemble)** 是共同維護同一棵資料樹的 ZooKeeper 伺服器. 典型分散式環境中, 讀取狀態的次數往往高出更新狀態 10 倍以上 (`10:1` 或更高的讀寫比, P71). 為了兼顧高可用性, 低延遲與讀多寫少的擴展性, ZooKeeper 讓每個副本都在記憶體 (RAM) 中完整保存資料樹, 並讓每個用戶端 (Client) 透過 TCP 連線固定連到其中一台伺服器 (斷線時由用戶端函式庫重連):
+## 2. ZooKeeper 的設計目標與 Ensemble 架構 (P71–P72)
+
+作為整個叢集的核心協調層, ZooKeeper 必須同時達成三項嚴苛的工程目標 (P71):
+
+1. **高可用性 (High Availability)**: 即使部分伺服器當機, 協調服務也不能中斷, 絕不可成為整個叢集的單點故障 (Single Point of Failure).
+2. **高效能與低延遲 (High Performance & Low Latency)**: 叢集中可能有數千台節點高頻檢查鎖狀態與讀取設定, 回應必須近乎即時.
+3. **讀多寫少的水平擴展 (Read-Dominant Scalability)**: 實務上讀取狀態的頻率往往遠高於更新狀態, 讀寫比常達 **`10:1` 以上**, 因此系統必須能高效率擴展讀取吞吐量.
+
+為了落實這三個目標, ZooKeeper 採用了 **伺服器群體 (Ensemble)** 多副本架構, 每一項設計都精準對應上述目標 (P72):
+
+> **Ensemble (伺服器群體)**: 共同維護同一棵階層式資料樹的一組 ZooKeeper 伺服器集合, 由一台領導者 (**Leader**) 與多台追隨者 (**Followers**) 組成.
 
 ![ZooKeeper Ensemble 多副本與用戶端連線架構圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch03-zookeeper-ensemble.png)
 
-圖 3.2 - 講義 P72 的 ZooKeeper Ensemble 架構. 群體由一台 Leader 與多台 Follower 組成; Client 透過 TCP 連到單一副本, 讀取直接由該副本記憶體回應以分散負載 (成大講義 P72).
+> 圖 3.2 — 講義 P72 的 ZooKeeper Ensemble 架構. 每個 Client 透過一條 TCP 連線連往單一副本伺服器; 讀取直接由該副本記憶體回應, 寫入則交由 Leader 統一排序 (成大講義 P72).
 
-Worker 連到追隨者 F1 後, 可以直接讀 F1 已套用的 `/app/config`. 這省下一次多數往返與磁碟 I/O, 也可能讀到舊版. 更新走得更遠: F1 先轉送給領導者 (Leader), Leader 排順序, 投票伺服器把更新寫入日誌. 讀取走本地副本, 解釋了為什麼讀取負載容易分散, 也解釋了為何 F1 和 F2 可能暫時回傳不同版本.
+具體運作拆解為三條設計支柱與兩條讀寫路徑:
 
-如果 Worker 只需要在設定改變後重讀, 可以用 §6 的 Watch 減少輪詢.
+- **對應高可用 -> 複寫架構 (Replicated Architecture)**: 部署於多台伺服器上, 只要過半數 (**Majority Quorum**) 存活, 服務即可不中斷運作.
+- **對應低延遲 -> 全量記憶體資料樹 (In-Memory Data)**: 每台副本伺服器都在 **RAM** 中保存完整的資料樹, 讀取時徹底避開緩慢的磁碟 I/O, 達成微秒級延遲.
+- **對應讀取擴展 -> 用戶端單機連線 (Client Connection)**: 每個用戶端 (Client) 透過一條持久 TCP 連線連到群體中的 **某一台特定副本** (斷線時由用戶端函式庫自動重連其他節點).
 
-### 2.1 Wait-free 允許其他用戶端繼續更新與嚴格順序保證
+將實際的"讀"與"寫"操作展開成步驟, 差異一目了然:
 
-**無等待協調介面 (Wait-free Coordination Interface)** 說的是核心操作間的依賴. 講義 P73–P74 明確界定了 Wait-free 原則與讀寫順序保證:
+- **讀取路徑 (Read Path — 走本地記憶體)**:
+  1. Client 向目前連線的伺服器 (例如 Follower `F1`) 發出讀取請求 (如讀取 `/app/config`).
+  2. `F1` 直接從自身記憶體的資料樹回傳目前已套用的版本.
+  3. **優點與代價**: 省去多數節點往返與磁碟 I/O, 讀取負載隨伺服器數量線性擴展; 但若 `F1` 稍微落後 Leader, Client 可能暫時讀到略舊的版本 (這也是為什麼不同 Client 連到 `F1` 與 `F2` 可能短暫看到不同版本).
+- **寫入路徑 (Write Path — 必經 Leader 統一排序)**:
+  1. 若 Client 連到 Follower `F1` 並送出寫入請求, `F1` 不會自行寫入, 而是先轉送給唯一 Leader.
+  2. Leader 驗證請求並配發全域單調序號, 透過 ZAB 協定要求多數投票伺服器將更新持久化寫入日誌.
+  3. 獲得多數確認並提交後, `F1` 套用至本地記憶體再回覆 Client 成功.
 
-> **Wait-free Design Principle**: ZooKeeper deliberately avoids blocking primitives (like traditional distributed locks) in its core implementation. Pros: Eliminates deadlocks; a stalled client process cannot slow down the fast execution of other clients.
->
+---
+
+## 3. 核心特性: Wait-free, Watch 通知與嚴格順序保證 (P73–P74)
+
+### 3.1 無等待設計原則 (Wait-free Design Principle, P73)
+
+> **Wait-free (無等待協調介面)**: 指 ZooKeeper 在核心層刻意不內建阻塞式同步原語 (例如傳統分散式鎖), 讓單一 Client 卡住時絕不拖慢其他 Client 的基本讀寫請求.
+
+講義 P73 清楚指出 Wait-free 設計的利弊取捨:
+
+> **Wait-free Design Principle**: ZooKeeper deliberately avoids blocking primitives (like traditional distributed locks) in its core implementation.
+> - **Pros**: Eliminates deadlocks; a stalled client process cannot slow down the fast execution of other clients.
+> - **Cons**: Applications must implement their own logic to efficiently wait for conditions.
+
+這代表如果某個 Client 發生垃圾回收 (GC) 長暫停或網路卡住, 其他 Client 依然可以無阻塞地發出建立, 修改或讀取操作, 系統核心絕不會因某個 Client 持鎖失聯而死鎖. 當然, 請求仍受限於網路連通性與群體多數存活; 而如果應用層自己在 ZooKeeper 之上組裝分散式鎖 (第 7 節), 應用層邏輯本身還是會彼此等待.
+
+### 3.2 事件通知機制 (Watches, P74)
+
+既然核心介面採 Wait-free (沒有阻塞式等待), 應用程式若想等某個設定更新或鎖釋放, 難道要不停用迴圈輪詢 (Polling) 嗎? 為了補齊 Wait-free 的這項缺口, ZooKeeper 提供 **監看通知 (Watch)** (P74):
+
+> **Watch (監看通知)**: 用戶端在呼叫讀取 API 時順帶登記的一次性 (One-time / One-shot) 狀態變更通知, 用於取代低效輪詢或阻塞讀取.
+
+Watch 有三條必須牢記的核心行為規則:
+
+1. **一次性觸發 (One-time Trigger)**: 標準 Watch 一旦觸發一次便立即消耗失效 (註: ZooKeeper 3.9.4 官方版本另提供持續/遞迴 Watch, 但本章經典設定與鎖範例皆採標準一次性 Watch).
+2. **先通知, 後見新狀態 (Ordering Guarantee)**: 針對同一個 Client, ZooKeeper 保證該 Client 在透過讀取觀察到對應的新狀態 **之前**, 一定會先收到相關的 Watch 變更通知.
+3. **只當失效訊號, 不當完整變更日誌**: 收到 Watch 後不應假設中間只改了一次, 正確做法永遠是"收到通知 -> 重新讀取最新狀態 -> 順便重新掛上新的 Watch".
+
+**具體範例 — 連續兩次更新時 Watch 怎麼運作?**
+
+1. Worker 呼叫 `getData("/app/config", watch=true)`, 取得 `v4` 並掛上一次性 Watch.
+2. 管理者將設定更新為 `v5`, ZooKeeper 立即觸發該 Watch 通知 Worker, 同時該 Watch 被消耗移除.
+3. 在 Worker 來得及重讀之前, 管理者又把設定更新為 `v6`. 因為剛才的 Watch 已經消耗, ZooKeeper 不會再發第二次通知.
+4. Worker 收到通知後重新呼叫 `getData("/app/config", watch=true)`, 直接取得最新狀態 `v6` 並重新掛上 Watch.
+5. **結論**: Worker 未必會看到中間版本 `v5`, 也不應透過 Watch 回呼次數推測設定總共改過幾次; 若業務需要不漏任何中間版本, 應改用可重播的事件日誌.
+
+此外在實務工程上還須注意兩點:
+- **斷線重連後必須重讀**: 斷線期間收不到 Watch; 即使重連後用戶端函式庫重新註冊既有的 Watch, "原本不存在的節點在斷線期間被建立又刪除"仍可能完全錯過, 因此收到連線恢復事件後應主動重讀狀態.
+- **不可阻塞回呼執行緒**: Watch callback 不宜執行耗時 I/O, 應將任務丟給背景工作佇列處理, 再以重讀的最新狀態做決策.
+
+### 3.3 嚴格事件順序保證 (Strict Event Ordering, P74)
+
+講義 P74 明確界定了 ZooKeeper 對寫入與讀取分別提供的順序保證:
+
 > **Strict Event Ordering**:
 > - **Writes**: Guaranteed to be Linearizable (the strongest consistency model, behaving as a single global timeline).
 > - **Reads**: Guaranteed to follow FIFO client ordering (a client will never read an older state than what it has previously observed).
 
-一個 Client 暫停或卡住時, 其他 Client 仍可發出基本更新, 不必等它釋放服務內建的鎖或處理 Watch 通知. 請求仍受網路與多數可用性限制; 用戶端自行組合的分散式鎖也可能在應用層形成等待.
+> **Linearizability (線性一致性)**: 可實作的最強單物件強一致性模型, 所有操作看似依真實時間順序在單一全域時間軸上原子生效 ([Ch05: Strict Consistency 與 Linearizability](05-consistency-replication-transactions.md#21-strict-consistency-與-linearizability)).
 
-## 3. 多數 Quorum 與 ZAB: 從寫入到提交
+> **FIFO Client Order (用戶端先進先出順序)**: 單一用戶端發出的所有請求按其發送順序生效, 且該用戶端讀到的系統狀態只會單調往前推進, 絕不會讀到比自己先前已看過還舊的歷史狀態.
 
-### 3.1 寫入至少要經過哪些伺服器?
+總結來看: 所有 **寫入** 都經由唯一 Leader 排出一條唯一全域時間軸 (線性一致); 而 **讀取** 因為交由本地連線 Follower 服務, 可能略微落後 Leader 幾毫秒, 但每個 Client 自己看到的永遠是同一條全域寫入序列的單調前綴 (這使 ZooKeeper 整體呈現 [Ch05: Sequential Consistency](05-consistency-replication-transactions.md#22-sequential-consistency-循序一致性) 的特性, 將於第 8 節進一步剖析).
 
-沿用 [Chapter 02 的多數規則](02-fault-tolerance-paxos-raft.md#4-majority-quorum-相交為何必要而不充分). 等權重配置中, $N$ 只計投票伺服器, 因此 Leader 計入, 非投票觀察者 (Observer) 不計入. 例如四台投票者要 $\left\lfloor\frac{4}{2}\right\rfloor+1=3$ 票; 五台投票者需要 $q=3$ 票, 可容忍同時當機 $5 - 3 = 2$ 台伺服器仍正常運作, 並防止網路分區時同時選出兩位 Leader (**Split-Brain**, P75).
+---
 
-P78 的圖有一位 Leader 和三位 Followers. 若 Leader 已把提案可靠寫入自己的日誌, 再收到兩位 Followers 的 ACK, 合計就是三票.
+## 4. 多數 Quorum 與 ZAB 協定 (P75–P79)
 
-網路分區時, 舊 Leader 可能還沒發現自己失去多數. 新 Leader 要完成啟用流程才能開始寫入, 讓新一輪沿用已提交的歷史.
+### 4.1 多數法定人數 (Majority Quorum, P75)
 
-### 3.2 Epoch, zxid 與有序前綴
+沿用 [Chapter 02 的多數規則](02-fault-tolerance-paxos-raft.md#4-majority-quorum-相交為何必要而不充分), 在複寫系統中決定一次選舉或寫入是否合法生效的最小伺服器門檻稱為 **法定人數 (Quorum)**.
 
-如果兩次設定更新同時到達 F1 和 F2, 所有副本得依同一順序套用. ZooKeeper 原子廣播 (ZooKeeper Atomic Broadcast, ZAB) 讓一個已啟用的 Leader 排序各筆更新, 副本再依此維護共同前綴. Leader 會把領導世代 (Epoch) 和本世代內的計數編成交易識別碼 (ZooKeeper Transaction ID, zxid), 高, 低各 32 bits.
+> **Majority Quorum (多數法定人數)**: 在 $N$ 台具備投票權的伺服器中, 嚴格超過半數的最小整數, 計算公式為:
 
-本章以 `(7,41)` 表示 epoch 7 的第 41 個交易計數. 它與 znode 的 version 及鎖請求序號的差異見 §4.2.
+$$q = \left\lfloor \frac{N}{2} \right\rfloor + 1$$
 
-### 3.3 原子廣播正常路徑: 更新設定
+> **Observer (非投票觀察者)**: 同步已提交更新以分擔讀取流量的特殊節點, 但不參與選舉與寫入投票, 因此 不計入 $N$.
+
+**為什麼一定要求嚴格過半數 (Majority)?** 講義 P75 點出兩個核心理由:
+
+1. **防止腦裂 (Preventing Split-Brain)**:
+
+   > **Split-Brain (腦裂)**: 網路分區 (Network Partition) 將叢集切成兩半時, 兩側各自誤以為對方全死而同時選出兩位 Leader, 導致資料彼此衝突分歧的致命故障.
+
+   因為一個集合中最多只可能有 **一個** 過半子集, 即使網路分裂成兩半, 最多也只有人數過半的那一側能選出 Leader 並提交寫入, 徹底杜絕雙主並存 (Safety).
+2. **明確界定容錯上限 (Fault Tolerance)**:
+   - 以 5 台投票伺服器為例: $q = \left\lfloor \frac{5}{2} \right\rfloor + 1 = 3$, 只要至少 3 台存活就能運作, 代表可同時容忍 $5 - 3 = 2$ 台伺服器當機.
+   - 以 4 台投票伺服器為例 (講義 P78 的圖為 1 位 Leader + 3 位 Followers): $q = \left\lfloor \frac{4}{2} \right\rfloor + 1 = 3$, 僅能容忍 $4 - 3 = 1$ 台當機 — 容錯能力跟 3 台 ($q = 2$, 容忍 1 台) 完全相同, 還多了一台寫入溝通成本, 這就是為何實務上 ZooKeeper Ensemble 幾乎一律部署 **奇數台** ($3, 5, 7$) 投票節點.
+   - **計票注意**: Leader 本身也是投票伺服器! 在 4 台投票者 ($q = 3$) 中, Leader 將提案可靠寫入自己的本地日誌算 1 票, 再收到 2 位 Followers 的 ACK, 合計就是 3 票達標.
+
+### 4.2 ZAB 協定: 故障恢復與 Leader 選舉 (P76)
+
+> **ZAB (ZooKeeper Atomic Broadcast, ZooKeeper 原子廣播協定)**: ZooKeeper 專用的容錯共識與主備複寫協定, 拆分為 **Crash Recovery (崩潰恢復 / 選主同步)** 與 **Atomic Broadcast (原子廣播 / 正常寫入)** 兩階段.
+
+連結 [Chapter 02 的 Paxos](02-fault-tolerance-paxos-raft.md): 標準 Basic Paxos 允許任意節點同時擔任 Proposer 提案; ZAB 則類似 Multi-Paxos 的穩定領導者設計, **強制所有提案只能由唯一的 Leader 發起** (P76).
+
+**ZAB 的兩個核心邏輯編號**:
+
+> **Epoch (領導世代)**: 每當選出新 Leader 時單調遞增的世代編號 (類似 Raft 的 Term), 用來辨識並安全拒絕來自舊"過期 Leader"的延遲殘留訊息.
+
+> **`zxid` (ZooKeeper Transaction ID)**: 64-bit 全域交易識別碼, 高 32 bits 存 `Epoch`, 低 32 bits 存該世代內從 1 遞增的交易計數 (本章簡記為 `(epoch, counter)`, 例如 `(7, 41)` 代表第 7 世代的第 41 筆寫入).
+
+**Crash Recovery 完整運作步驟 (當服務啟動, Leader 當機, 或 Leader 與多數失聯時觸發)**:
+
+假設叢集目前處於 `epoch = 7`, 已提交至 `(7, 40)` (`L` 與 `F1` 已套用到 40, `F2` 停在 39). 此時 `L` 剛把 `(7, 41)` 寫進自己本機日誌, 還沒傳給任何 Follower 就突然當機:
+
+1. **偵測失聯進入恢復 (Recovery)**: `F1` 與 `F2` 逾時未收到 `L` 的心跳, 懷疑 `L` 故障 (註: 非同步網路下逾時只是懷疑, 不是形式證明), 停止接受寫入並進入選主流程.
+2. **選出持有最新已提交歷史的準 Leader**: 選舉規則確保當選者必須擁有所有已提交的歷史紀錄 (`zxid` 最大者優先). 本例中 `F1` 擁有 `(7, 40)` 而勝出, 遞增進入新世代 `epoch = 8`.
+3. **歷史同步與啟用確認 (Synchronization & Activation)**: 新 Leader `F1` 在開放任何新寫入 **之前**, 必須先將自己所保存的已提交歷史 `(7, 40)` 同步補齊給落後的 `F2`, 並收集多數 Follower 對 `NEW_LEADER` 的確認, 完成新世代啟用. 此例中只有舊 `L` 單機保存, 從未達多數的 `(7, 41)` 自然被捨棄.
+4. **恢復正常服務與舊主追趕**: 同步完成後 `F1` 正式切入 Atomic Broadcast 階段開始服務新寫入. 日後舊 `L` 重啟歸隊時, 看到更高的 `epoch = 8`, 會主動截斷未被提交的 `(7, 41)`, 同步最新歷史後轉為 Follower.
+
+*(反例邊界: 如果當機前 `(7, 41)` 其實已經寫入多數節點, 選舉與同步規則就保證新 Leader 一定會保住 `(7, 41)` 不遺失. 但從用戶端視角來看, 兩種情況都可能只看到逾時 — 因此對 `create` 等非冪等操作必須用第 7.3 節的唯一請求前綴先查證再決定是否重試.)*
+
+### 4.3 ZAB 協定: 原子廣播正常路徑 (P77–P78)
+
+一旦新 Leader 選出並與多數 Follower 完成歷史同步, 系統便進入正常運作的 **Atomic Broadcast (原子廣播)** 階段 (P77–P78):
+
+- **與 Paxos 角色的對應**:
+  - **Proposer (提議者)**: 嚴格限定為 **唯一的 Leader**.
+  - **Acceptors (接受者)**: 叢集內所有投票伺服器 (**包含 Leader 自身與所有 Followers**).
+- **類兩階段提交流程**: Leader 收到所有寫入請求後轉成提案廣播; 只要收到多數 Acceptors 的確認 (ACK), Leader 即正式提交並廣播 Commit.
 
 ![ZAB 原子廣播階段 Leader 與 Followers 提案提交示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch03-zab-atomic-broadcast.png)
 
-圖 3.3a - 講義 P78 的 ZAB Atomic Broadcast 階段圖解. Leader 身兼唯一 Proposer, 收到寫入請求後廣播 `Propose(V)` 給各 Follower (Acceptor); 加上 Leader 自己寫入日誌並收齊多數 ACK (例如三位 Follower 中的兩位, 合計 4 票中的 3 票) 後, 即正式廣播 `Commit(V)` (成大講義 P77–P78).
+> 圖 3.3a — 講義 P78 的 ZAB Atomic Broadcast 階段. Leader 廣播 `Propose(V)` 給三位 Follower; 加上 Leader 自己寫入日誌並收齊兩位 Follower 的 `ACK` (共 3/4 達多數) 後, 隨即廣播 `Commit(V)` (成大講義 P77–P78).
 
-再用三節點具體算例對照完整時序: 固定投票者 L, F1, F2, $q=2$, `epoch=7` 已啟用, 皆已套用至 `(7,40)`. Client 連到 F1, 要更新 `/app/config`.
+**三節點具體算例 — 逐步追蹤一次 `setData` 寫入**:
+
+假設有三台投票伺服器 `L`, `F1`, `F2` ($N = 3$, 多數門檻 $q = 2$), 處於已啟用的 `epoch = 7`, 皆已套用至 `(7, 40)`. 此時 Client 連著 `F1` 請求更新 `/app/config`:
+
+1. Client 送出 `setData("/app/config", newData, expectedVersion)` 給連線的 `F1`.
+2. `F1` 辨識這是寫入操作, 將請求轉送給唯一 Leader `L`.
+3. `L` 驗證版本條件通過後, 配發下一個遞增編號 `zxid = (7, 41)`, 將 `Proposal(7, 41)` 持久化寫入自己的本地日誌 (拿到第 1 票).
+4. `L` 透過與每個 Follower 之間的專屬 FIFO TCP 通道廣播 `Proposal(7, 41)`.
+5. `F1` 收到後將 `Proposal(7, 41)` 可靠寫入磁碟日誌, 回覆 `ACK(7, 41)` 給 `L`.
+6. `L` 收到 `F1` 的 ACK, 加上自己共達 $q = 2$ 票 (過半數!), 正式將 `(7, 41)` 標記為 **Committed**, 並廣播 `Commit(7, 41)` 給所有 Followers.
+7. `F1` 收到 `Commit(7, 41)` 後按順序套用到記憶體資料樹, 並向 Client 回覆 `Success` 與新資料 `version`.
+8. 若 `F2` 此刻網路較慢仍停在 `(7, 40)`, 它會在稍後非同步補收並套用 `(7, 41)` — 這也再次說明為何寫入成功當下, 連到 `F2` 的其他 Client 仍可能短暫讀到舊版.
 
 ```mermaid
 sequenceDiagram
@@ -76,37 +223,24 @@ sequenceDiagram
     participant F1 as Follower F1
     participant L as Leader L
     participant F2 as Follower F2
-    C->>F1: setData(config,newData,expectedVersion)
-    F1->>L: 轉送更新
-    Note over L: 驗證並排序，可靠記錄 proposal (7,41)
-    L->>F1: Proposal (7,41)
-    Note over F1: 可靠記錄 proposal
-    F1-->>L: ACK (7,41)
-    Note over L: L 加 F1 已達 q=2，提交
-    L->>F1: Commit (7,41)
-    Note over F1: 按順序套用並回覆該 Client
-    F1-->>C: Success，新 version
-    L->>F2: Proposal 與 Commit 可稍後追上
+    C->>F1: 1. setData(config, newData, expectedVersion)
+    F1->>L: 2. 轉送寫入請求
+    Note over L: 3. 驗證並配發 zxid (7,41), 持久化寫入日誌 (1/2 票)
+    L->>F1: 4. Proposal (7,41)
+    Note over F1: 5. 持久化寫入日誌
+    F1-->>L: 5. ACK (7,41)
+    Note over L: 6. L + F1 達 q=2 多數, 正式提交!
+    L->>F1: 6. Commit (7,41)
+    Note over F1: 7. 套用至記憶體資料樹
+    F1-->>C: 7. Success + 新 version
+    L->>F2: 8. Proposal 與 Commit 稍後非同步追上
 ```
 
-圖 3.3b - 從 F1 收到 `setData`, 到 L 與 F1 組成 $q=2$, F1 套用後回覆. 圖省略其他請求與通知 (成大講義 P77–P78).
+> 圖 3.3b — 三節點 ZAB 寫入正常路徑完整時序 (成大講義 P77–P78).
 
-F1 的 ACK 表示它已保存提案. L 湊齊多數後才送 Commit, F1 套用後再向用戶端回覆. 若 F2 此時仍落後, 它可以晚一點補齊. 即使寫入端已收到成功回覆, F2 在追上前還是可能回傳舊設定.
+### 4.4 ZAB, Multi-Paxos 與 2PC 的本質差異 (P79)
 
-### 3.4 Leader 故障: 恢復先於新寫入
-
-叢集已提交到 `(7,40)`. L 和 F1 已套用到 40, F2 還停在 39. L 將 `(7,41)` 寫在自己的日誌, 其他節點還沒收到就當機.
-
-1. F1, F2 偵測失聯並進入恢復. 這是懷疑, 不是 timeout 對 crash 的形式證明.
-2. 選舉與 activation 必須採取保留已提交 `(7,40)` 的歷史. 本例由有該歷史的 F1 擔任新 Leader.
-3. F1 先同步 F2, 再由多數確認 `NEW_LEADER`, 完成新 epoch 的啟用. 此例中新的歷史停在 `(7,40)`, 只有失聯 L 保存的 `(7,41)` 沒有被採用.
-4. F1 開始處理新寫入. 舊 L 回來時, 先同步新歷史, 再以 Follower 的身分追上群體.
-
-如果故障前 `(7,41)` 其實已到達多數, 新 Leader 的恢復就得保住這段歷史. 用戶端可能在這兩種情況都只看到逾時. 像建立循序節點這種操作, 要先用 §8.3 的請求識別碼找回原節點, 再決定是否重試.
-
-### 3.5 ZAB, Multi-Paxos 與 2PC 的界線
-
-雖然 ZAB 與 Multi-Paxos 都在實務中提供容錯複寫, 但兩者的結構假設與順序模型存在根本差異. 講義 P79 歸納了兩個決定性差別:
+很多初學者會混淆 ZAB, Multi-Paxos 與 2PC. 講義 P79 精準歸納了 ZAB 與 Multi-Paxos 的兩項根本差別:
 
 > **Structural Difference**:
 > - Multi-Paxos historically allows multiple nodes to act as proposers simultaneously, often relying on a leader strictly as a performance optimization.
@@ -116,177 +250,159 @@ F1 的 ACK 表示它已保存提案. L 湊齊多數後才送 Commit, F1 套用�
 > - ZAB utilizes a dedicated FIFO queue (TCP connection) between the leader and each follower.
 > - This guarantees strict chronological ordering of state changes. If the Leader broadcasts Proposal A then Proposal B, Followers are guaranteed to apply A before B, ensuring a linearizable history.
 
-把這個差異放進真實的狀態更新流程來看就能理解原因: ZooKeeper 的寫入操作往往彼此具備狀態相依性, 例如操作 $A$ 是 `create("/app/v1")` 而操作 $B$ 是 `setData("/app/v1", cfg)`. 在標準 Multi-Paxos 中, 每個日誌 slot 邏輯上是獨立的共識實例, slot $k+1$ 有可能在 slot $k$ 尚未完成前先被多數接受, 換 Leader 時必須逐一恢復各個 slot 的歷史並補洞; 相對地, ZAB 是為 **主備式狀態機複寫 (Primary-Backup Replication)** 量身打造的原子廣播協定: 同一時間只有唯一的 Primary (Leader) 會產生代表狀態增量的提案, 並透過與每個 Follower 之間的專屬 FIFO TCP 通道依序送出. 若 Primary 先廣播提案 $A$ 再廣播提案 $B$, 所有 Follower 必然嚴格先記錄並套用 $A$, 絕不會發生 $B$ 超車 $A$ 的亂序套用 (Primary Order); 而一旦 Leader 當機, 恢復階段也會在開放任何新寫入之前, 先讓多數節點同步至完全一致的共同前綴.
+> **Primary-Backup Model (主備複寫模型)**: 由單一主節點 (Primary) 負責產生所有狀態增量更新, 備援節點 (Backups) 嚴格依照主節點發出的順序重播套用.
 
-| 機制 | 要共同決定什麼 | 正常路徑與恢復重點 | 不可混用的概念 |
+> **2PC (Two-Phase Commit, 兩階段提交)**: 用來協調"跨不同資料分片的多個交易參與者"一起全部提交或全部中止的原子提交協定 ([Ch05: 2PC](05-consistency-replication-transactions.md#6-跨節點分散式交易-two-phase-commit-2pc-與並行控制的整合)).
+
+把這三者的差異放進真實情境中分點來看最清楚:
+
+1. **為什麼 ZAB 特別強調"單一 Primary + 專屬 FIFO TCP 通道"?**
+   - ZooKeeper 的寫入操作彼此往往存在嚴格的 **前後狀態相依**, 例如操作 `A` 是 `create("/app/v1")`, 操作 `B` 是 `setData("/app/v1", cfg)`.
+   - 在標準 Multi-Paxos 中, 每個日誌 slot 邏輯上是獨立的共識實例, `slot k+1` 有可能在 `slot k` 尚未完成前先被多數接受, 換 Leader 時必須逐 slot 恢復並補洞.
+   - ZAB 則是為狀態增量複寫量身打造: 透過唯一的 Primary 與每條專屬 FIFO TCP 通道, 只要 Primary 先送出 `A` 再送出 `B`, 所有 Follower 必然嚴格先記錄並套用 `A` 再處理 `B` (**Primary Order**), 換主時也在開放新寫入前先對齊完整共同前綴, 絕不出現 `B` 超車 `A` 的亂序狀態.
+2. **為什麼 ZAB 長得像 2PC 卻不是 2PC?**
+   - ZAB 的 `Proposal -> ACK -> Commit` 外觀像兩階段, 但它等待的是 **同一份資料的多數投票副本 (Quorum)**, 只要過半數節點存活就絕不阻塞.
+   - 2PC 等待的是 **各自掌管不同資料資源的全體參與者 (All Participants)**, 只要任一參與者無回應或 Coordinator 當機, 就可能觸發阻塞 (Blocking) 或全體中止.
+
+| 機制 | 要共同決定什麼 | 正常路徑與恢復重點 | 不可混淆的邊界 |
 | --- | --- | --- | --- |
-| ZAB | 唯一 Primary 產生之狀態更新的有序前綴 | 嚴格主備模型 + 專屬 FIFO TCP 通道; Leader activation 先同步歷史再廣播 | FIFO 通道保證寫入歷史有序, 不足單獨推得任意 Follower 本地讀取線性一致 |
-| Stable-leader Multi-Paxos | 每個獨立 log slot 的安全值 | Leader 屬於效能最佳化, 穩態只跑 Phase 2; 換 Leader 須逐 slot 恢復並補洞 | 實作也可有單一 Stable Leader, 不是 "Paxos 天生沒有 Leader" |
-| 兩階段提交 (Two-Phase Commit, 2PC) | 不同交易參與者是否一起 commit/abort | 參與者 prepare 後由 coordinator 決定; 有 blocking 情境 | 交易的全體參與者與複寫的多數 quorum 是不同角色 |
+| **ZAB** | 唯一 Primary 產生的有序狀態更新前綴 | 嚴格主備模型 + 專屬 FIFO TCP 通道; 換主先同步歷史再廣播 | FIFO 通道保證寫入歷史有序, 不代表任意 Follower 本地讀取無條件線性一致 |
+| **Stable-leader Multi-Paxos** | 每個獨立 log slot 的安全值 | Leader 屬於效能最佳化, 穩態只跑 Phase 2; 換主須逐 slot 恢復補洞 | 實作也可設單一 Stable Leader, 非"Paxos 天生無 Leader" |
+| **2PC** | 跨資源交易參與者是否一起 Commit / Abort | 參與者 Prepare 後由 Coordinator 決定; 具 Blocking 風險 | 全體交易參與者與多數複寫 Quorum 是截然不同的角色 |
 
-ZAB 的 Proposal, ACK 和 Commit 外觀上長得像 2PC 的兩階段流程, 但它等的是同一份資料的多數投票副本 (只要多數存活就不會阻塞), 而 2PC 等的是各自掌管不同交易資源的全體參與者 (任何參與者無回應皆可能阻塞或中止).
+---
 
-## 4. Znode 資料模型與條件更新
+## 5. Znode 資料模型, API, 版本 CAS 與 Session 生命週期 (P80–P81)
 
-**資料節點 (Znode)** 用階層式路徑命名, 外觀類似標準檔案系統的目錄樹, 例如 `/app1/p_1`. 與一般 POSIX 檔案系統不同的是, 一個 Znode 可以同時保存少量資料 (中繼資料) 並擁有子節點: 例如 `/app1` 本身能存設定摘要, 底下的 `/app1/p_1` 到 `/app1/p_3` 則可分別記錄三台工作節點的註冊狀態.
+### 5.1 階層式命名空間與 Znode (P80)
+
+> **Znode (ZooKeeper Data Node)**: ZooKeeper 中的基本資料物件, 以類似檔案系統的階層路徑命名 (如 `/app1/p_1`), 主要存放小型中繼資料.
 
 ![ZooKeeper 階層式命名空間與 Znode 樹狀結構圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch03-znode-hierarchy.png)
 
-圖 3.4 - 講義 P80 的 Znode 階層命名空間. 圓形節點代表持久節點 (如 `/app1`, `/app2`), 六角形葉節點常用於表達工作節點建立的暫存或循序項目 (如 `/app1/p_1` 到 `/app1/p_3`) (成大講義 P80).
+> 圖 3.4 — 講義 P80 的 Znode 階層命名空間. 圓形代表持久節點 (如 `/app1`, `/app2`), 六角形葉節點常用於表示工作節點建立的暫存或循序節點 (成大講義 P80).
 
-管理者用持久節點 (Persistent Znode) 存 `/app/config`, 管理者離線後設定仍在. Worker 用暫存節點 (Ephemeral Znode) 登記 `/app/workers/w1`, 對應工作階段 (Session) 結束時註冊會清除. 一般暫存節點不能有子節點. 建立時也可加循序旗標 (Sequential Flag), 讓服務在名稱末尾加上同一父節點下單調遞增的序號. 結合暫存與循序, 就能建立有效期間有限且具嚴格先後的排隊紀錄.
+與一般 Unix/POSIX 檔案系統有一個重要差別: **同一個 Znode 可以既像檔案一樣儲存少量資料, 又像目錄一樣擁有子節點**. 例如 `/app1` 本身可保存整體設定摘要, 其下的 `/app1/p_1` 到 `/app1/p_3` 則分別記錄三台 Worker 的註冊資訊.
 
-### 4.1 兩個人同時改一份設定
+### 5.2 Znode 旗標 (Flags) 與核心 API (P81)
 
-讀取資料時也會回傳節點狀態 (Stat), 其中的 `version` 表示資料版本. 後續寫入可以附上先前讀到的版本. 只要中間有人先更新, 服務就能發現這次寫入沿用了舊資料.
+建立 Znode 時可指定三種關鍵屬性組合 (P81):
 
-### 4.2 用版本避免更新遺失
+1. **持久節點 (Persistent, 預設)**: 一旦建立便永久存在, 即使建立它的 Client 離線也不會消失, 須由顯式 `delete` 移除 (適合存放 `/app/config`).
+2. **暫存節點 (`EPHEMERAL`)**: 生命週期綁定建立者的 **Session** — 一旦該 Session 到期失效或主動關閉, 系統自動刪除該節點 (適合活體註冊與分散式鎖). **規則限制: 一般 Ephemeral 節點不可擁有子節點**.
+3. **循序旗標 (`SEQUENCE`)**: 建立時由 ZooKeeper 在名稱尾端自動附加一個在同一父節點下單調遞增的序號 (如 `x-0000000001`). 結合 `EPHEMERAL | SEQUENCE` 即可構成"有限生命週期 + 嚴格排隊先後"的排隊機制.
 
-A 和 B 都讀到 `/app/config` 的 `data={limit:10}, version=4`. 假設 A 想加 1, B 想加 2.
+**七大核心 API 與回傳行為 (P81)**:
 
-1. A 計算新資料 `{limit:11}`, 送 `setData(...,version=4)`, 成功後資料 version=5.
-2. B 仍依舊內容計算 `{limit:12}`, 也以 expectedVersion=4 寫入.
-3. ZooKeeper 回覆 `BadVersion`. 若 B 仍要將目前上限加 2, 應先重讀 `limit=11, version=5`, 再帶著版本 5 嘗試寫入 13.
+| API | 讀/寫 | 核心功能與實務注意邊界 |
+| --- | --- | --- |
+| `create(path, data, flags)` | 寫入 | 建立 Znode 並回傳實際路徑 (含 `SEQUENCE` 尾碼). 若遇 `ConnectionLoss` 須靠請求唯一前綴查 children 確認是否已建出. |
+| `delete(path, version)` | 寫入 | 刪除指定節點; 可附預期 `version` 避免誤刪他人剛更新的節點 (`-1` 略過檢查). |
+| `setData(path, data, version)` | 寫入 | 透過預期 `version` 執行條件更新 (CAS); 若版本不符回傳 `BadVersion`. |
+| `exists(path, watch)` | 讀取 | 檢查節點是否存在並回傳 `Stat`; **可對尚不存在的路徑掛上 Watch** (節點出現時觸發). |
+| `getData(path, watch)` | 讀取 | 讀取現有節點資料與 `Stat`; 若節點不存在則回傳 `NoNode` 且 **不會** 掛上 Watch. |
+| `getChildren(path, watch)` | 讀取 | 取得子節點清單並監看 **子節點的增刪** (子節點本身內容修改不會觸發此 Watch). |
+| `sync(path)` | 同步 | 非同步要求所連 Follower 追平 Leader 進度 (邊界與限制詳見第 8 節). |
 
-這是 **比較後更新 (Compare-and-Set, CAS)**. 競爭者可以同時讀, 更新時由版本檢查攔下基於舊資料的寫入. 一直輸掉競爭的 Client 仍可能無法完成. 傳 `version=-1` 則會跳過版本檢查.
+### 5.3 用版本號做條件更新 (CAS) 避免更新遺失
 
-`version=5` 計特定 znode 的資料版本. `zxid=(7,41)` 標記全群體的更新位置. `x-0000000012` 的尾碼則用來排同一父節點下的請求. 三個編號的比較範圍不同.
+> **CAS (Compare-and-Set, 比較後更新)**: 寫入時附上先前讀到的預期版本號 (`expectedVersion`), 僅當目前伺服器版本與預期完全相符才允許覆寫, 否則拒絕, 用於防止並行寫入互相覆蓋 (Lost Update).
 
-### 4.3 建立, 刪除與監看時會回傳什麼
+**具體算例 — A 與 B 同時修改 `/app/config`**:
 
-`create(path,data,flags)` 回傳實際建立的路徑, 循序節點的回傳值含尾碼. 遇到 `ConnectionLoss` 時, 依 §8.3 找回原請求. `delete(path,version)` 可附預期資料版本, 避免刪掉已被其他人更新的節點.
+假設 `/app/config` 目前內容為 `data = {limit: 10}`, 附帶 `Stat` 中的 `version = 4`. Client A 想把上限加 1, Client B 想加 2, 兩者同時讀到 `version = 4`:
 
-`exists(path,watch)` 可監看尚不存在的路徑. `getData(path,watch)` 讀取現有節點的資料和 Stat, 若回 `NoNode` 就沒有成功設置資料 Watch. `getChildren(path,watch)` 監看子節點的增刪, 子節點只改內容時清單不會變.
+1. A 算出新值 `{limit: 11}`, 送出 `setData("/app/config", {limit: 11}, expectedVersion=4)`.
+2. ZooKeeper 核對目前版本確為 4, 寫入成功並將版本號推進為 `version = 5`.
+3. B 仍拿著舊內容算出 `{limit: 12}`, 送出 `setData("/app/config", {limit: 12}, expectedVersion=4)`.
+4. ZooKeeper 發現目前版本已是 5 (`5 != 4`), 拒絕寫入並回覆 **`BadVersion`**!
+5. B 收到 `BadVersion` 後, 重新 `getData` 取得最新值 `{limit: 11}, version = 5`, 加上 2 算出 `{limit: 13}`, 再帶著 `expectedVersion = 5` 重新寫入並成功. (註: 若傳入 `version = -1` 則強制略過版本檢查.)
 
-## 5. Session, 斷線與 Ephemeral 的時間軸
+**釐清三個容易混淆的編號**:
+- **`version`** (如 `5`): 單一 Znode 的資料修改次數, 用於該節點上的 CAS 條件更新.
+- **`zxid`** (如 `(7, 41)`): 全 Ensemble 的全域交易順序編號, 標記整個群體的狀態演進位置.
+- **`sequence suffix`** (如 `x-0000000012`): 同一父節點下建立 `SEQUENCE` 子節點的遞增尾碼, 用於排隊.
 
-同一個 ZooKeeper Session 可跨越多次 TCP 連線. 短暫斷線後, Client 若在到期前連回群體, 就能延續原 Session 和暫存節點. Session 是否到期由群體依逾時與活動判定.
+### 5.4 Session, TCP 斷線與 Ephemeral 清除時間軸 (P81, P87)
+
+> **Session (工作階段)**: Client 與 ZooKeeper 群體之間的邏輯會話, **可跨越多次短暫 TCP 重連**; 只有當群體確認心跳逾時並正式宣告 Session `Expired` 時, 該 Session 建立的 `EPHEMERAL` 節點才會被清除.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Connected: 建立 Session
     Connected --> Disconnected: TCP 失聯
-    Disconnected --> Connected: Session 仍有效時重連
-    Disconnected --> Expired: 叢集已判定 Session 到期
-    Connected --> Closed: 主動關閉
-    Expired --> NewSession: 重新建立身份與註冊
+    Disconnected --> Connected: Session 未過期前重連成功
+    Disconnected --> Expired: 叢集判定心跳逾時 (Session 到期)
+    Connected --> Closed: Client 主動關閉
+    Expired --> NewSession: 須重建新 Session 與身分
     NewSession --> Connected
     Closed --> [*]
 ```
 
-圖 3.5 - 同一個 Session 可以跨 TCP 連線, Expired 由服務端判定. 隔離中的 Client 可能在重新連線後才得知 (成大講義 P81, P87).
+> 圖 3.5 — Session 狀態機: 短暫 TCP `Disconnected` 不等於 `Expired`; Session 到期一律由服務端多數群體判定, 隔離中的 Client 可能直到重新連上才得知 (成大講義 P81, P87).
 
-| 時點 | 叢集視角 | Client 能知道什麼 |
+| 時點 | ZooKeeper 叢集視角 | Client 視角與正確作為 |
 | --- | --- | --- |
-| t0 | Session S 有效, `/app/workers/w1` 存在 | 已成功註冊 |
-| t1 斷線 | 尚未必判定過期 | 只知道 Disconnected, 應進入保守模式 |
-| t2 短暫重連 | 若 S 仍有效, 保留 Ephemeral | 可驗證 Session 與狀態後恢復 |
-| t3 長時間隔離 | 叢集判 S 到期, 清理其 Ephemeral | Client 可能仍未收到通知 |
-| t4 再連線 | S 不可復活 | 必須新 Session, 重新註冊, 不延用舊 lock ownership |
+| `t0` 正常 | Session `S` 有效, `/app/workers/w1` 存在 | 確認已註冊 |
+| `t1` 斷線 | 尚未必過期 (仍在 Session timeout 內) | 僅知 `Disconnected`, 應暫停假設自己仍握有權限, 進入保守模式 |
+| `t2` 短暫重連 | 若 `S` 未過期, 完整保留其 `EPHEMERAL` 節點 | 驗證狀態後恢復工作 |
+| `t3` 長期隔離 | 群體判定 `S` 到期, 自動刪除其 `EPHEMERAL` 節點 | Client 仍被隔離, 可能完全不知道自己已失效! |
+| `t4` 再次連線 | 舊 `S` 永久失效不可復活 | 必須建立新 Session 重新註冊, 絕不可沿用舊鎖權限 |
 
-暫存節點在 **ZooKeeper Session 到期** 時才清除. 如果伺服器群體也失去多數, 清除操作和後續交接要等群體恢復提交能力.
+*(註: 若 ZooKeeper 群體本身也失去多數存活節點, 則 `EPHEMERAL` 的刪除與交接須等到群體恢復多數提交能力後才執行.)*
 
-## 6. Watch 如何提醒用戶端重新讀取
+---
 
-**監看通知 (Watch)** 讓 Client 在讀資料時一起請求變動通知. 一般 Watch 觸發一次就消耗. ZooKeeper 3.9.4 也支援持續及遞迴監看, 本章設定與鎖的例子採一次性 Watch.
-
-收到通知時先把快取標成過期, 再透過一次讀取取得目前狀態並重新註冊 Watch. 應用依這次重讀的資料判斷要做什麼.
-
-### 6.1 連續更新的具體例子
-
-1. Worker 對 `/app/config` 呼叫 `getData` 並設 Watch, 讀到 v4.
-2. 管理者寫成 v5, 標準 Watch 觸發並被消耗.
-3. Worker 尚未重新讀取前, 設定又更新至 v6.
-4. Worker 重讀取得 v6, 重新設 Watch. 它不一定看見 v5, 也不應靠 callback 次數推斷改過幾次.
-
-Watch 的順序是對同一個 Client 保證. 在該 Client 讀到對應的新狀態前, 會先收到相關的 Watch 事件. 寫入流程無須等所有訂閱者處理 callback. 如果必須逐筆消化每次改動, 就需要可重播的版本或事件紀錄.
-
-### 6.2 Watch 與連線狀態
-
-斷線期間收不到 Watch. 重連後 client library 可重新註冊既有監看, 但 "原本不存在的節點在隔離期間建立又刪除" 可能完全看不到. 收到 Session/connection event 後應重新讀取狀態, 而不是假定所有中間事件都能補回.
-
-Watch callback 也不宜執行長時間工作而堵住事件派送. 應交給工作佇列, 再以重新讀取的狀態作決定. 這是 Client 邏輯, 不是 ZooKeeper 保證每個 callback 都及時完成.
-
-## 7. Configuration 與 Group Membership 完整案例
+## 6. 實務應用一: 組態管理與成員管理 (P82)
 
 ### 7.1 Configuration Management
 
-管理者建立 Persistent `/app/config`, Workers 啟動時讀資料並設 Watch. 單一資料節點中的完整設定可透過 version CAS 原子替換; Worker 收到通知後重新驗證格式, 載入並再監看.
+*(註: 為保留跨章節既有連結錨點, 本節沿用編號 7.1 / 7.2.)*
 
-設定跨多個 znode 時, 逐個更新可能讓 Worker 讀到一半是舊版, 一半是新版. 可以先建立不可變的 `/configs/v8/`, 再用一次寫入讓 `/app/currentConfig` 指向 v8. Worker 先讀指標, 接著只讀該版本的檔案. 等還在讀舊版的用戶端完成後, 才能清理舊版.
+**目標**: 讓叢集裡數百台 Worker 啟動時拿到一致設定, 且管理者一改設定就能及時通知全體更新 (P82).
+
+**標準執行步驟**:
+1. 管理者預先建立持久節點 `/app/config` 存放初始設定.
+2. 每台 Worker 啟動時呼叫 `getData("/app/config", watch=true)`, 取得設定內容與版本號, 並掛上一次性 Watch.
+3. 管理者欲發布新設定時, 呼叫 `setData("/app/config", newConfig, expectedVersion)` 以 CAS 原子替換內容.
+4. ZooKeeper 立即觸發 Watch 通知所有已訂閱的 Workers.
+5. 每台 Worker 收到通知後, 重新呼叫 `getData("/app/config", watch=true)` 載入新設定, 驗證格式並重新掛上 Watch.
+
+**多節點跨檔案設定的原子切換技巧**: 如果一份設定大到拆成多個 Znode, 逐個覆寫可能害 Worker 讀到"一半舊版, 一半新版"的半成品. 工程解法是先建立不可變的新版本目錄 `/configs/v8/...`, 全部寫完後, 再用單一一次 `setData` 把指標節點 `/app/currentConfig` 從 `v7` 指向 `v8`; Workers 監看指標節點並只讀對應版本目錄, 等舊讀者全數切換完成後再清理 `/configs/v7`.
 
 ### 7.2 Group Membership
 
-W1 用 Session S1 建立 `/app/workers/w1`, 資料為 endpoint; W2 用 S2 建 w2. Monitor 讀取 children 並設 Watch, 得 `[w1,w2]`. S1 到期後, w1 被刪除, Monitor 收到 child event, 再讀得 `[w2]` 並重新監看.
+**目標**: 即時追蹤叢集中有哪些工作節點目前活著並可接任務 (P82).
 
-清單記的是有效 Session 下的註冊. 如果 Worker 的業務執行緒卡住, 但連線仍能送心跳, 註冊就會繼續留在清單中. 要知道它還能不能接工作, 得再看業務健康狀況.
+**標準執行步驟**:
+1. 每台 Worker 啟動建立 Session 後 (例如 `W1` 使用 `S1`, `W2` 使用 `S2`), 呼叫 `create("/app/workers/w1", endpointData, EPHEMERAL)` 登記自己的網路位址.
+2. 監控者 (Monitor / 排程者) 呼叫 `getChildren("/app/workers", watch=true)`, 拿到活躍清單 `[w1, w2]` 並監看子節點增刪.
+3. 若 `W1` 當機或失聯直到 Session `S1` 到期, ZooKeeper 自動刪除 `/app/workers/w1`, 並觸發 Monitor 的子節點 Watch 事件.
+4. Monitor 收到通知後重新呼叫 `getChildren("/app/workers", watch=true)`, 取得最新存活清單 `[w2]` 並重新掛上 Watch.
 
-## 8. Distributed Lock: 排隊, 驚群效應與恢復
+**活體偵測邊界**: 清單反映的是"ZooKeeper Session 仍能正常送心跳", 並不保證該 Worker 的業務執行緒沒有死鎖或卡死; 若要判斷它還能不能處理業務工作, 仍須搭配應用層健康檢查.
 
-**分散式鎖 (Distributed Lock)** 讓遵守同一套排隊規則的 Client 輪流取得資源使用權. 這裡先看為何樸素做法會引發驚群效應, 再看 `SEQUENCE | EPHEMERAL` 前驅監看如何把喚醒開銷壓到每次 1 位, 最後看外部儲存如何拒絕前一位持有者的延遲操作.
+---
 
-### 8.1 驚群效應與 SEQUENCE 前驅監看
+## 7. 實務應用二: 分散式鎖, 驚群效應與故障極端情境 (P83–P87)
 
-如果採用最直覺的樸素設計, 讓所有等待中的 Client 一律監看同一個共享鎖節點 (例如 `/locks/master`), 就會在大規模叢集中引發 **驚群效應 (Thundering Herd, P85)**:
+### 7.3 分散式鎖的目的與演算法 (P83–P84)
 
-> **Naive Approach**: All clients wait for the lock by watching a single shared node (e.g., `/locks/master`).
->
-> **The Disaster**: When the lock is released, all waiting clients are notified simultaneously. They all rush to acquire the lock, overwhelming the ZooKeeper cluster and network.
+當多台獨立程序需要互斥存取同一份共享資源 (例如寫入同一份檔案, 或搶奪唯一主排程者資格) 時, 系統需要一把 **分散式鎖 (Distributed Lock)**, 確保任一時刻最多只有一位 Client 獲准操作資源, 其餘程序依序排隊 (P83). ZooKeeper 扮演中立且高可用的仲裁者, 讓所有 Client 在同一個父目錄下建立 Znode 排隊.
 
-![分散式鎖樸素設計引發驚群效應示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch03-thundering-herd.png)
+講義 P84 給出標準取鎖演算法, 結合 `SEQUENCE | EPHEMERAL` 與 **前驅監看**:
 
-圖 3.6a - 講義 P85 的驚群效應. 當所有等待者都監看同一個共享節點時, 鎖一釋放便同時觸發 `Notify All!`, 導致全體 Client 瞬間湧入搶鎖並衝擊網路與叢集 (成大講義 P85).
+1. **取號排隊**: Client 呼叫 `n = create("/locks/job/<request-id>-", EPHEMERAL | SEQUENCE)`, 取得 ZooKeeper 配發的唯一遞增節點名 `n`.
+2. **查詢隊列**: 呼叫 `getChildren("/locks/job", watch=false)` 取得目前所有排隊節點並依序號尾碼排序.
+3. **檢查是否為隊首**: 若 `n` 是排序後的 **最小值 (隊首)**, 代表成功取得鎖! 結束取鎖並進入臨界區執行業務.
+4. **鎖定直接前驅**: 若 `n` 不是最小, 找出隊列中排在 `n` 正前方的 **直接前驅節點 `p` (Immediate Predecessor)**.
+5. **監看前驅**: 呼叫 `exists(p, watch=true)`.
+   - 若 `p` 存在: 進入睡眠, 等待 `p` 被刪除的 Watch 通知.
+   - 若 `p` 已不存在 (剛好在步驟 2 與步驟 5 之間被刪除): **絕不可睡眠**, 立即跳回步驟 2 重查隊列!
+6. **收到喚醒通知**: 一旦收到 Watch (或 Session) 事件, 跳回步驟 2 重新檢查自己是否已成為隊首.
+7. **釋放鎖**: 業務完成後呼叫 `delete(n)` 刪除自己的節點.
 
-ZooKeeper 的解法是讓每個等待者建立帶有 `SEQUENCE | EPHEMERAL` 旗標的子節點, 並規定每個 Client **只監看排在自己正前方的直接前驅 (Immediate Predecessor)** (P86):
-
-> **ZooKeeper's Solution**: Clients create `SEQUENCE` nodes and only watch the immediate predecessor in the sequence.
->
-> **Result**: When a lock is released (node deleted), exactly one client is notified. The stampede is completely avoided.
-
-![ZooKeeper 使用 SEQUENCE 節點與前驅監看解決驚群效應示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch03-thundering-herd-solved.png)
-
-圖 3.6b - 講義 P86 的前驅監看鏈. `x-002` 只監看 `x-001`, `x-003` 只監看 `x-002`; 當 `x-001` 釋放鎖被刪除時, 僅喚醒 `x-002`, 完全避免全體暴衝 (成大講義 P86).
-
-用具體數字對照兩種設計的代價差異: 假設有 $M = 1{,}000$ 個 Client 排隊等待同一把鎖.
-
-| 策略 | 單次釋放鎖觸發的通知數 | 依序輪完 $M$ 位等待者的累積喚醒開銷 | 持有者當機的處理 |
-| --- | --- | --- | --- |
-| 樸素單一節點監看 (`/locks/master`) | $M - 1$ 次同時廣播, 單次開銷 $O(M)$ | $\sum_{k=1}^{M-1} k = O(M^2)$ 次通知與搶鎖重試風暴 | 須另外依賴 `EPHEMERAL`, 但仍會觸發全體搶鎖 |
-| `SEQUENCE \| EPHEMERAL` + 直接前驅監看 | 正常釋放時恰好 1 次, 單次開銷 $O(1)$ | $M - 1 = O(M)$ 次精準點對點交接 | 綁定 Session 的 `EPHEMERAL` 到期自動刪除並只喚醒下一位 (P87) |
-
-下例以三個 Client 的正常排隊驗證這個流程 (自製名稱簡寫為 `x-001`, `x-002`, `x-003`, 非 SDK 實際補零長度):
-
-| 請求 | 初始狀態 | 監看的前驅 | `x-001` 被刪後 |
-| --- | --- | --- | --- |
-| C1: `x-001` | 最小, 已取得鎖 | 無 | 釋放 |
-| C2: `x-002` | 等待 | `x-001` | 重讀後成為最小, 取得 |
-| C3: `x-003` | 等待 | `x-002` | 繼續等待, 不必因 C1 釋放而競爭 |
-
-```mermaid
-sequenceDiagram
-    participant C1
-    participant Z as ZooKeeper
-    participant C2
-    participant C3
-    C1->>Z: create x-001
-    C2->>Z: create x-002
-    C3->>Z: create x-003
-    C2->>Z: exists(x-001, watch=true)
-    C3->>Z: exists(x-002, watch=true)
-    C1->>Z: delete x-001
-    Z-->>C2: NodeDeleted
-    C2->>Z: getChildren，確認 x-002 最小
-    Note over C2: 取得鎖
-    Note over C3: 仍等待 x-002
-```
-
-圖 3.6c - C1 刪除自己的請求, 只喚醒這次直接等它的 C2. C2 還要重新檢查自己是否為隊首 (成大講義 P84–P86).
-
-改成監看直接前驅後, 上例只需叫醒 C2. 須留意一個實務細節: 若有多個等待者的 Session 在同一時間因網路故障到期而一併刪除多個節點, 仍可能同時觸發多筆通知, 且被喚醒的節點 (例如排在後段的節點因前一位取消而被叫醒) 未必已是隊首, 因此每次醒來都必須回到步驟 2 重新檢查子節點清單.
-
-### 8.2 完整 recipe 與前提
-
-假設 `/locks/job` 為持久父節點, 目錄只保存同一鎖的請求. 每個請求有可辨識且唯一的前綴, clients 有正確 ACL, 依 sequential suffix 解析與排序. 以下是語義 pseudocode, 非可直接執行的 SDK:
+以下是對應的語義偽碼 (假設 `/locks/job` 為持久父目錄且具備正確 ACL 權限限制他人不得亂刪):
 
 ```text
 myNode := create('/locks/job/<request-id>-', EPHEMERAL_SEQUENTIAL)
@@ -298,73 +414,150 @@ loop:
     if myNode is queue minimum: return acquired
     predecessor := immediate predecessor of myNode in queue
     stat := exists(predecessor, watch=true)
-    if stat is absent: continue              # 不可直接睡眠
+    if stat is absent: continue              # 前驅已消失, 不可睡眠, 立刻重查
     wait for relevant watch/session event
-    # callback 可能已在 wait 前到達；本地 condition/event 必須保留喚醒
+    # 注意: callback 可能在進入 wait 前就抵達, 本地條件變數須保留喚醒旗標
 release:
     delete myNode
 ```
 
-### 8.3 競爭與失敗時間軸
+### 7.4 極端情境一: 驚群效應與前驅監看解法 (P85–P86)
+
+> **Thundering Herd Problem (驚群效應)**: 大量等待中的 Client 同時監看同一個鎖節點; 當鎖一釋放, 全體同時收到喚醒通知並在同一瞬間蜂擁搶鎖, 造成網路與伺服器瞬間過載風暴.
+
+![分散式鎖樸素設計引發驚群效應示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch03-thundering-herd.png)
+
+> 圖 3.6a — 講義 P85 的樸素設計災難: 所有 Client 一律監看 `/locks/master`, 鎖一釋放便廣播 `Notify All!`, 引發全體暴衝搶鎖 (成大講義 P85).
+
+![ZooKeeper 使用 SEQUENCE 節點與前驅監看解決驚群效應示意圖](https://raw.githubusercontent.com/johnson931128/Distributed-System/main/assets/diagrams/ch03-thundering-herd-solved.png)
+
+> 圖 3.6b — 講義 P86 的前驅監看鏈: `x-002` 只看 `x-001`, `x-003` 只看 `x-002`; `x-001` 釋放時精準只喚醒 `x-002`, 完全消除暴衝 (成大講義 P86).
+
+**量化計算比較** (假設有 $M = 1{,}000$ 位 Client 同時排隊搶鎖):
+
+| 策略 | 單次釋放鎖觸發的通知數 | 依序輪完 $M$ 位等待者的累積喚醒開銷 | 持有者當機處理 |
+| --- | --- | --- | --- |
+| 樸素單一節點監看 (`/locks/master`) | 同時通知 $M - 1 = 999$ 位, 單次 $O(M)$ | $\sum_{k=1}^{M-1} k = \frac{M(M-1)}{2} \approx 5 \times 10^5$, 屬 $O(M^2)$ 風暴 | 仍須靠 `EPHEMERAL`, 且刪除後一樣引爆全體搶鎖 |
+| `SEQUENCE \| EPHEMERAL` + 直接前驅監看 | 正常釋放恰好通知 **1 位**, 單次 $O(1)$ | $M - 1 = 999$ 次點對點交接, 降至 $O(M)$ | Session 到期自動刪除並只喚醒下一位 (P87) |
+
+**三節點正常排隊與交接步驟追蹤 (`C1`, `C2`, `C3`)**:
+
+1. `C1`, `C2`, `C3` 依序建出 `x-001`, `x-002`, `x-003`.
+2. `C1` 檢查發現 `x-001` 是隊首 -> 直接取得鎖.
+3. `C2` 呼叫 `exists("x-001", watch=true)` 監看直接前驅 `x-001`; `C3` 呼叫 `exists("x-002", watch=true)` 監看直接前驅 `x-002`.
+4. `C1` 完成任務後 `delete("x-001")`.
+5. ZooKeeper **只通知 `C2`** (`NodeDeleted`); `C3` 完全不受打擾.
+6. `C2` 醒來後重呼叫 `getChildren`, 確認 `x-002` 現為最小 -> 取得鎖!
+
+```mermaid
+sequenceDiagram
+    participant C1
+    participant Z as ZooKeeper
+    participant C2
+    participant C3
+    C1->>Z: create x-001 (隊首, 取得鎖)
+    C2->>Z: create x-002
+    C3->>Z: create x-003
+    C2->>Z: exists(x-001, watch=true)
+    C3->>Z: exists(x-002, watch=true)
+    C1->>Z: delete x-001
+    Z-->>C2: NodeDeleted (僅喚醒 C2)
+    C2->>Z: getChildren, 確認 x-002 最小
+    Note over C2: C2 取得鎖
+    Note over C3: C3 持續靜待 x-002, 零競爭
+```
+
+> 圖 3.6c — 前驅監看的精準點對點喚醒時序 (成大講義 P84–P86).
+
+*(實務提醒: 若隊列中間的 `C2` 主動取消或當機, `C3` 會收到 `x-002` 被刪的通知而醒來, 但此時 `C1` (`x-001`) 仍握著鎖! 這就是為何演算法步驟 6 規定"每次被喚醒都必須跳回步驟 2 重查隊列", `C3` 重查後會改為監看新的直接前驅 `x-001`.)*
+
+### 7.5 極端情境二: 節點當機, 競爭時間窗與 Fencing Token (P87)
+
+**問題一: 持鎖者突然當機怎麼辦 (P87)?**
+如果 `C1` 拿到鎖後直接當機或網路中斷而來不及 `delete`, 若使用持久節點, 整套系統就會陷入永久 **死鎖 (Deadlock)**. 解法正是 **`EPHEMERAL`** 旗標: 鎖節點綁定在 `C1` 的 Session 上, 當 ZooKeeper 群體偵測到心跳逾時並終止該 Session, 便會自動刪除 `x-001`, 隨即觸發 Watch 喚醒 `C2` 接手. (注意: 交接發生在"Session 到期"時, 而非當機瞬間.)
+
+**問題二: 演算法中四個必須堵住的競爭角落**:
 
 ```mermaid
 sequenceDiagram
     participant C2
     participant Z as ZooKeeper
     participant C1
-    C2->>Z: getChildren
-    Z-->>C2: x-001 和 x-002
-    C1->>Z: delete x-001
-    C2->>Z: exists x-001 並設 Watch
-    Z-->>C2: 前驅已不存在
-    C2->>Z: 立刻重讀子節點
-    Z-->>C2: x-002 為隊首
+    C2->>Z: 1. getChildren
+    Z-->>C2: 2. 回傳 [x-001, x-002]
+    C1->>Z: 3. delete x-001 (空窗期內刪除!)
+    C2->>Z: 4. exists(x-001, watch=true)
+    Z-->>C2: 5. 回傳不存在 (null)
+    C2->>Z: 6. 不睡眠, 立刻重查 getChildren
+    Z-->>C2: 7. 回傳 [x-002], C2 成為隊首取鎖!
 ```
 
-圖 3.7 - 刪除落在列舉與監看之間, C2 得到不存在就重查. 若刪除發生在成功登記之後, 則由通知叫醒 C2 (成大講義 P84–P86).
+> 圖 3.7 — 前驅剛好在 `getChildren` 與 `exists` 之間消失的競爭時間軸 (成大講義 P84–P86).
 
-- **前驅在設 Watch 前消失**: C2 讀到 x-001, C1 刪除, C2 再 `exists` 得不存在. 立刻回 loop, 不能等永不再發生的 deletion event.
-- **前驅在設 Watch 後消失**: Watch 負責喚醒, 但 callback 到達後仍回 loop. 若中間等待者取消, 它被喚醒也不保證已成隊首.
-- **建立成功但回覆遺失**: Client 不知道實際 sequential 名稱. 以 request UUID/GUID 前綴查 children, 找出原請求後再決定重試, 避免同一邏輯請求建出兩個 queue entries.
-- **等待者取消**: 刪自己的節點. 不要讓無人使用的有效 Session 請求永久排在前面.
-- **持有者 crash**: 叢集判其 Session 到期後刪 Ephemeral, 下一個 Client 重讀後接手. 不是 crash 當下立即交接.
-- **叢集失去多數**: 不能以 timeout 自行跳過隊列, 宣稱取得鎖. 應用是否暫停外部寫入, 要有保守的權限策略.
+1. **前驅在設 Watch 之前消失**: 如圖 3.7, `exists` 回傳不存在時必須立刻重跑迴圈, 絕不可癡等一個永遠不會再發生的刪除事件.
+2. **`create` 已成功但網路回覆遺失 (`ConnectionLoss`)**: Client 不知道自己建出來的 `SEQUENCE` 尾碼是多少, 若盲目重試會建出兩個排隊節點造成自己卡死自己. 解法是在節點名稱放入唯一 `<request-id>` (UUID/GUID), 重連後先呼叫 `getChildren` 掃描是否已存在帶該前綴的節點, 找到就直接沿用, 沒找到才重建.
+3. **等待者主動取消**: 取消等待時務必 `delete` 自己的排隊節點, 避免還活著的 Session 佔著茅坑擋住後面的人.
+4. **叢集失去多數**: Client 絕不可因為 ZooKeeper 逾時無回應就自行宣稱取得鎖.
 
-### 8.4 外部資源的 stale holder 與 Fencing
+**問題三: 外部儲存的過期持鎖者 (Stale Holder) 與 Fencing Token**
 
-假設 C1 已持鎖, 但與 ZooKeeper 隔離. 它仍能連到資料庫. Session 到期後 C2 取得新鎖, C1 卻因長暫停恢復而繼續送舊寫入. Ephemeral 清理不能撤回另一條網路連線已送出的請求.
+> **Fencing Token (圍籬權杖)**: 每次核發鎖時一併配發一個嚴格單調遞增的世代編號 (Generation), 由外部儲存層在寫入邊界原子檢查並拒絕任何小於已見最大編號的過期寫入.
 
-可在應用設計 **Fencing Token**: 每次授權給出嚴格遞增的 generation, 外部儲存與更新原子地保存已接受最大值. 例: C1 的 41, C2 的 42. 儲存端先接受 42 後, 對 41 的延遲操作回拒絕.
+**為什麼光靠 `EPHEMERAL` 還不夠安全?** 想像以下故障劇本:
+1. `C1` 成功取得鎖 (配得權杖 `token = 41`), 接著 `C1` 發生漫長的 JVM GC 暫停或只與 ZooKeeper 斷線, 但對外部資料庫的連線依然通暢.
+2. ZooKeeper 判定 `C1` 的 Session 到期並刪除其 `EPHEMERAL` 節點, 將鎖安全交給 `C2` (配得更晚的權杖 `token = 42`).
+3. `C2` 拿著 `token = 42` 開始寫入外部資料庫.
+4. 突然間 `C1` 醒過來, 還以為自己握著鎖, 把之前排在緩衝區的舊寫入 (夾帶 `token = 41`) 送往資料庫! `EPHEMERAL` 刪除根本無法"跨網撤回"已經在另一條 TCP 連線上的舊封包.
+
+**外部儲存邊界的原子攔截邏輯**:
 
 ```text
 atomic external_write(token, operation):
-    if token < greatest_accepted_token: reject stale owner
+    if token < greatest_accepted_token:
+        reject stale owner
     else:
         greatest_accepted_token := token
         apply operation under the resource's own atomicity rules
 ```
 
-外部儲存第一次接受 42 之前, 仍可能接受 C1 的 41. 因此新持有者若要先切斷舊操作, 要先讓資源確認新 token. Token 還得跨重啟及鎖父節點重建保持遞增. 順序尾碼可能因重建或溢位而失去這項性質. 若同一個 token 可以重送多筆請求, 要另外以請求 ID 去重.
+只要外部儲存先接受了 `C2` 的 `42` 並記錄 `greatest_accepted_token = 42`, 後續遲到的 `C1` (`41 < 42`) 便會被儲存層無情拒絕. 實務設計還須注意三點: (1) 在儲存層第一次見到 `42` 之前仍可能接受 `41`, 故新持鎖者應先向儲存層提交一次空操作或寫入以抬高水位; (2) Token 必須跨重啟與鎖目錄重建維持嚴格遞增 (不能只靠可能因目錄重建歸零的 `SEQUENCE` 尾碼); (3) 同一 Token 下若會重試多筆請求, 仍須搭配請求 ID 去重.
+
+---
 
 ## 9. 讀取一致性與 sync 的限制
 
-**線性一致性 (Linearizability)** 要求操作可視為在呼叫與回覆間的一個瞬間生效, 並保留真實時間先後. ZooKeeper 的更新提供強順序, 但本地讀取可能落後; **Client FIFO Order** 也不是不同 Client 間共享一個最新觀測點.
+*(註: 本節對應講義 P88–P89, 為保留 [Chapter 05](05-consistency-replication-transactions.md) 既有的跨章錨點, 沿用編號 9.)*
 
-自製反例: A 寫入 v8 並收到成功, 再經另一個通訊管道告知 B. B 連到尚停在 v7 的 Follower, 其一般讀取可能仍得到 v7; B 沒有違反自己原本觀察的 FIFO 順序, 卻未滿足 "在 A 完成後必讀到 A 的更新" 的期望.
+### 9.1 過時讀取 vs 高吞吐量的架構取捨 (P88)
 
-若先呼叫 `sync(path)`, 要等成功回呼後, 再用同一 Session 送出讀取. 這能在正常路徑上讓連線端先追上 Leader 的進度.
+如第 2 節所述, ZooKeeper 刻意讓 Followers 直接從本地記憶體回應讀取請求, 以指數級提升讀取吞吐量. 但這項設計的代價是 **Follower 記憶體可能短暫落後 Leader**, 導致用戶端讀到過時資料 (Stale Read).
 
-ZooKeeper 3.9.4 的 `sync` 本身不經過多數確認. 舊 Leader 若還以為自己在任, 可能從落後的歷史處理這次 `sync`, 後續讀取仍會看到舊值. [ZooKeeper Internals: Consistency Guarantees](https://zookeeper.apache.org/doc/r3.9.4/zookeeperInternals.html)
+**跨 Client 過時讀取反例**:
+1. Client `A` 寫入 `/app/config = v8` 並收到成功回覆 (`zxid` 已在多數提交).
+2. `A` 透過電話, 訊息佇列或另一個 RPC (ZooKeeper 以外的"帶外通道") 通知 Client `B`: "我已經把設定改成 v8 了, 你快去讀!"
+3. `B` 連著尚未追上 `(7, 41)` 的落後 Follower `F2`, 呼叫一般 `getData("/app/config")`, 結果竟然讀回舊的 `v7`!
+4. **為什麼這不算違反 Client FIFO Order?** 因為對 `B` 自己而言, `B` 從未看過 `v8`, 讀到 `v7` 並未倒退; 但它確實不滿足跨 Client 的嚴格即時新鮮度 (**Linearizability**).
 
-需要更強的讀取保證時, 3.9.4 文件給出的做法是同一 Client 先完成真正經過多數提交的操作, 例如成功寫入, 再按其操作順序讀取. 若只要求看到特定版本, 也可以先檢查回傳的版本是否已達要求.
+### 9.2 `sync()` API 的課堂原理與官方 3.9.4 真實邊界 (P88)
 
-## 10. 從共同順序走向分散式查找
+針對"絕對需要讀到最新資料"的場景, 講義 P88 介紹了 `sync()` API 的標準用法:
 
-只監看前一位等待者能減少同時重試, 但每次重查仍要用 `getChildren` 取得整份隊列. 目錄的權限也要限制誰能刪除請求, 否則有效的請求可能在持有者尚未釋放時就被別人移除.
+1. Client 在發起讀取 **之前**, 先呼叫非同步指令 `sync(path)`.
+2. 等待 `sync()` 完成回呼 (Callback) 後, 透過同一個 Session 發出 `getData(path)`.
+3. **正常路徑效果**: `sync()` 會迫使所連線的 Follower 先把與 Leader 之間的佇列通道沖刷 (Flush) 同步完畢, 確保所有尚未套用的更新都已落到該 Follower 記憶體後, 才服務緊接著的讀取.
 
-[Chapter 04](04-peer-to-peer-gossip.md) 換成每個節點只知道附近同伴的情境. 要讓更新逐步散布或查到檔案位置時, 節點如何交換局部資訊, 便比替每筆更新排出同一順序更重要.
+**務必區分的版本邊界 (ZooKeeper 3.9.4 官方文件限制)**:
+依據 [ZooKeeper 3.9.4 Internals: Consistency Guarantees](https://zookeeper.apache.org/doc/r3.9.4/zookeeperInternals.html), **`sync()` 本身並不是一個 Quorum Operation (不經過多數投票確認)**. 在極端網路分區故障下, 如果 Follower 連著的是一位"已經被新群體罷免, 但自己還渾然不知的舊分區 Leader", 該舊 Leader 仍可能從自己落後的歷史處理這次 `sync()`, 導致後續讀取依然看到舊值!
 
-## 11. 英文選擇題與逐項解析
+因此, 如果業務在所有故障情境下都絕對需要嚴格線性一致的讀取, 3.9.4 官方文件建議的做法是: 讓同一 Client 先執行一個真正經過多數提交的操作 (例如一次寫入), 再依自身操作順序讀取; 或者若只需確認看到某個特定版本以上, 直接檢查回傳 `Stat.version` 是否已達標即可.
+
+### 9.3 銜接下一章 (P89)
+
+講義 P89 預告了後續將深入探討一致性模型 (Sequential Consistency, Causal Consistency) 與分散式交易 (ACID 與 2PC, 對應 [Chapter 05](05-consistency-replication-transactions.md)); 而在本機合併講義 PDF 中, 緊接著 P90 進入的是 [Chapter 04 — P2P, Gossip 與分散式雜湊表](04-peer-to-peer-gossip.md): 我們將離開"有中心群體排出唯一順序"的 ZooKeeper 世界, 轉向每個節點只認識少數鄰居的純去中心化覆疊網路.
+
+---
+
+## 10. 英文選擇題與逐項解析
 
 ### Q1 — Quorum counting
 
@@ -375,7 +568,11 @@ An ensemble has one voting leader, three voting followers, and two non-voting ob
 - C. Four.
 - D. Six.
 
-**答案: B.** A: 四名投票者的半數不夠. B: $\left\lfloor\frac{4}{2}\right\rfloor+1=3$, 可包含 Leader. C: 不必全體. D: Observer 不計票.
+**答案: B.**
+- A: 四名投票者的半數 (2 票) 無法防止 Split-Brain.
+- B: 正確. 總投票伺服器 $N = 1 + 3 = 4$, 多數門檻為 $\left\lfloor \frac{4}{2} \right\rfloor + 1 = 3$, 且 Leader 本身計入 1 票.
+- C: 不必等待全體 4 台確認.
+- D: Observer 不參與投票計數.
 
 ### Q2 — Standard Watch
 
@@ -386,29 +583,41 @@ A znode changes twice before a notified client rereads it. What should the clien
 - C. No reread is necessary.
 - D. Its cached data is stale; it should reread and reestablish the watch.
 
-**答案: D.** A: one-shot 不保證逐筆通知. B: 通知不是資料日誌. C: 需要讀取新狀態. D: 正確的失效通知模式.
+**答案: D.**
+- A: 標準 Watch 屬一次性觸發 (one-shot), 觸發即消耗, 不保證逐筆通知.
+- B: Watch 只通知"發生變更", 不是完整資料變更日誌.
+- C: 必須重讀才能取得最新資料.
+- D: 正確的失效通知模式: 標記快取過期, 重新讀取最新狀態並重新掛上 Watch.
 
 ### Q3 — Missing predecessor
 
-After listing lock children, a client calls exists(predecessor,true) and gets no node. What should it do?
+After listing lock children, a client calls `exists(predecessor, true)` and gets no node. What should it do?
 
 - A. Recheck the queue immediately.
 - B. Wait forever for that predecessor's deletion event.
 - C. Declare that its session has certainly expired.
 - D. Delete every remaining request.
 
-**答案: A.** A: 前驅可能已在兩次 RPC 間消失. B: 可能再無該刪除事件. C: 不存在不證明自身 Session 到期. D: 不能破壞其他請求.
+**答案: A.**
+- A: 正確. 前驅很可能在 `getChildren` 與 `exists` 兩次 RPC 空窗間被刪除, 須立刻跳回迴圈重查隊列.
+- B: 前驅已不存在, 永遠不會再觸發刪除事件, 盲等將造成死等.
+- C: 前驅不存在與自身 Session 是否到期無關.
+- D: 絕不可破壞其他 Client 的合法排隊請求.
 
-### Q4 — sync()
+### Q4 — `sync()`
 
-Which statement matches the documented limitation of sync() in ZooKeeper 3.9.4?
+Which statement matches the documented limitation of `sync()` in ZooKeeper 3.9.4?
 
 - A. It turns every follower read into an unconditional linearizable read in all failure scenarios.
 - B. It is identical to acquiring an external database lock.
 - C. It is not itself a quorum operation, so its strongest freshness interpretation needs care.
 - D. An asynchronous sync callback can always be ignored.
 
-**答案: C.** A: 官方記錄舊 Leader 情境限制. B: 它不控制外部資源. C: 保留真正的語義邊界. D: 未等完成不能把它當已完成屏障.
+**答案: C.**
+- A: 3.9.4 官方文件明確指出舊分區 Leader 情境下無法保證無條件線性一致.
+- B: `sync()` 只沖刷 Follower 與 Leader 的通道, 不控制外部資料庫鎖.
+- C: 正確. `sync()` 本身不經多數確認, 使用其最強新鮮度保證時須留意分區邊界.
+- D: 必須等 `sync()` 回呼完成後再讀取, 不可忽略.
 
 ### Q5 — Stale lock holder
 
@@ -419,24 +628,29 @@ An expired client can still reach the external storage. What most directly helps
 - C. Sorting old callback timestamps locally.
 - D. An enforced, monotonically ordered fencing generation at the storage boundary.
 
-**答案: D.** A: 不影響寫入權限. B: 無此撤回保證. C: 本地排序無法讓儲存識別舊權限. D: 儲存必須原子拒絕落後 generation, token 來源也需正確.
+**答案: D.**
+- A: 介面刷新頻率不影響外部儲存的寫入權限檢查.
+- B: 刪除 Ephemeral Znode 無法撤回已經送到另一條網路連線的在途封包.
+- C: 單機排序舊時間戳無法讓外部儲存區分新舊持鎖者.
+- D: 正確. 外部儲存端必須原子檢查並拒絕小於已見最大值的過期 Fencing Token.
 
-## 12. 來源與投影片對照
+---
 
-| 講義 | 主題 | 算例與圖解 |
+## 11. 來源與投影片對照
+
+| 講義頁碼 | 投影片主題 | 本章對應算例與圖解 |
 | --- | --- | --- |
-| P63–P70 | Hadoop 生態系與協調資料路徑分工 | 圖 3.1a–3.1b, Worker 啟動 |
-| P71–P74 | Ensemble 本地讀取, Wait-free 與順序保證 | 圖 3.2, F1 讀/寫路徑 |
-| P75–P79 | Quorum, ZAB 原子廣播與 Multi-Paxos 比較 | 圖 3.3a–3.3b, zxid `(7,41)` 與 FIFO 主備模型 |
-| P80–P82 | Znode 階層, 版本 CAS, Session 與 Watch | 圖 3.4–3.5, v4→v5, w1 到期 |
-| P83–P87 | 分散式鎖, 驚群效應, 前驅監看與 Fencing | 圖 3.6a–3.7, C1→C2, $O(M)$ vs $O(1)$ 與 token 41→42 |
-| P88–P89 | 本地讀取與 `sync()` 的邊界 | v8 更新後讀到 v7 |
+| P63–P70 | Big Data 起源, Hadoop 生態系與 ZooKeeper 定位 | 圖 3.1a–3.1b, 生態系各元件名詞對照 |
+| P71–P72 | ZooKeeper 三大設計目標與 Ensemble 架構 | 圖 3.2, 本地讀取 vs Leader 寫入步驟 |
+| P73–P74 | Wait-free 原則, Watch 通知與嚴格順序保證 | 連續更新 `v4 -> v5 -> v6` 追蹤 |
+| P75–P79 | Majority Quorum, ZAB 崩潰恢復/原子廣播與 Multi-Paxos 比較 | 圖 3.3a–3.3b, `zxid (7,41)` 寫入與 Leader 當機恢復, ZAB/Multi-Paxos/2PC 比較表 |
+| P80–P81 | Znode 階層, 旗標, 7 大 API, 版本 CAS 與 Session | 圖 3.4–3.5, `version 4 -> 5` CAS 算例, Session 斷線時間軸 |
+| P82 | Configuration Management 與 Group Membership | 設定原子切換與 Worker 活體註冊步驟 |
+| P83–P87 | 分散式鎖演算法, 驚群效應, 前驅監看與節點當機 | 圖 3.6a–3.7, $M=1{,}000$ 喚醒開銷比較, 競爭時間窗與 Fencing Token `41 -> 42` |
+| P88–P89 | 過時讀取 vs 吞吐量與 `sync()` 一致性邊界 | `v8` 更新後讀到 `v7` 反例, 3.9.4 官方 `sync()` 限制 |
 
-- 大學教材 [MIT 6.5840 Lecture 9 — ZooKeeper](https://pdos.csail.mit.edu/6.824/notes/l-zookeeper.txt), 協調器與資料儲存分工, 以及讀取, 版本和通知的使用方式.
+- 大學教材: [MIT 6.5840 Lecture 9 — ZooKeeper](https://pdos.csail.mit.edu/6.824/notes/l-zookeeper.txt).
+- 原始論文: Hunt, Konar, Junqueira, Reed (2010), [ZooKeeper: Wait-free coordination for Internet-scale systems](https://www.usenix.org/events/atc10/tech/full_papers/Hunt.pdf).
+- 官方文件 (ZooKeeper 3.9.4): [Programmer's Guide](https://zookeeper.apache.org/doc/r3.9.4/zookeeperProgrammers.html), [Recipes](https://zookeeper.apache.org/doc/r3.9.4/recipes.html), [Internals](https://zookeeper.apache.org/doc/r3.9.4/zookeeperInternals.html).
 
-- 原始論文 Hunt, Konar, Junqueira, Reed, 2010, [ZooKeeper: Wait-free coordination for Internet-scale systems](https://www.usenix.org/events/atc10/tech/full_papers/Hunt.pdf), §2 的模型, Session 與 recipes; §3 的實作分工. 課堂簡化與現行文件有差異時分別註明.
-- 官方文件 [ZooKeeper 3.9.4 Programmer's Guide](https://zookeeper.apache.org/doc/r3.9.4/zookeeperProgrammers.html): Znode, version, Session, Watch 與一致性.
-- 官方文件 [ZooKeeper 3.9.4 Recipes](https://zookeeper.apache.org/doc/r3.9.4/recipes.html): Lock recipe, 前驅 Watch, 未知 create 結果的 GUID 處理.
-- 官方文件 [ZooKeeper 3.9.4 Internals](https://zookeeper.apache.org/doc/r3.9.4/zookeeperInternals.html): ZAB, quorum, zxid, sync 的限制.
-
-執行 `python tools/verify-coordination-p2p.py` 可檢查本章的多數計票, 版本競爭及鎖交接算例.
+執行 `python tools/verify-coordination-p2p.py` 可重跑驗證本章的多數計票, 版本競爭及鎖交接算例.
